@@ -1,0 +1,1006 @@
+import { CONFIG } from './config.js';
+import { db, kvGet, kvSet, persist } from './db.js';
+import {
+  RATING_INFO, ISSUE, ACTION, MAST_POSITIONS, SUB_POSITIONS, INSPECTION_TYPES, AREAS, LOCATION_CHIPS,
+  newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems,
+} from './model.js';
+import { savePhoto, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
+import { renderReport } from './report.js';
+import { unlockSaved, unlock, signOut } from './crypto.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = $('#app');
+
+const S = {
+  checklist: null, rigs: [], history: {}, damage: {}, ins: null,
+  tab: 'setup', filter: 'all', openSec: {}, xOpen: {}, itemIndex: [], search: '', contractor: 'All',
+};
+
+// ---------- icons (inline stroke SVG) ----------
+const I = {
+  back: '<path d="M15 18l-6-6 6-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', cam: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>', pin: '<path d="M12 21s7-6.1 7-11.5A7 7 0 0 0 5 9.5C5 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', flag: '<path d="M5 21V4h11l-2 4 2 4H5"/>', doc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
+  down: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', up: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>', trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  next: '<path d="M5 12h14M13 6l6 6-6 6"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.5-4.5"/>',
+  wifi: '<path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1"/>',
+  mast: '<path d="M9 21l3-18 3 18M10.2 14h3.6M10.8 9h2.4M7 21h10"/>', box: '<rect x="4" y="9" width="16" height="11"/><path d="M4 14.5h16M9 9v11M15 9v11"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
+};
+const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+
+// ---------- boot ----------
+async function boot() {
+  const theme = await kvGet('theme', 'dark');
+  document.documentElement.dataset.theme = theme;
+  window.addEventListener('hashchange', route);
+  window.addEventListener('online', netPill); window.addEventListener('offline', netPill);
+  registerSW();
+  let data = null;
+  try { data = await unlockSaved(); } catch (e) { /* no saved key or no data yet */ }
+  if (data) await start(data); else renderLogin();
+}
+
+async function start(data) {
+  const role = data.role || 'admin';
+  const userRigs = role === 'admin' ? await db.all('rigs') : [];
+  Object.assign(S, { role, customer: data.contractor || null, displayName: data.displayName || '',
+    checklist: data.checklist, rigs: [...data.rigs, ...userRigs], history: data.history, damage: data.damage, past: data.past, pastCache: {} });
+  document.body.classList.toggle('customer', role === 'customer');
+  persist();
+  route();
+}
+
+async function renderLogin(err) {
+  const last = await kvGet('user', '');
+  app.innerHTML = `<main class="login">
+    <form class="login-card ${err ? 'shake' : ''}" id="login" autocomplete="on">
+      <img src="assets/logo.svg" alt="" width="64" height="64">
+      <h1>${CONFIG.appName}</h1>
+      <p class="muted">${CONFIG.standard} inspections · sign in to unlock rig data</p>
+      <label class="field"><span>Username</span><input name="user" autocomplete="username" autocapitalize="none" value="${esc(last)}" required></label>
+      <label class="field"><span>Password</span><input name="pass" type="password" autocomplete="current-password" required></label>
+      <label class="remember"><input type="checkbox" name="remember" checked> Keep me signed in on this device</label>
+      ${err ? `<div class="login-err">${esc(err)}</div>` : ''}
+      <button class="btn primary block xl" type="submit">Sign in</button>
+      <p class="muted sm">Works offline once you've signed in here with signal.</p>
+    </form></main>`;
+  const f = $('#login');
+  (last ? f.pass : f.user).focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('button[type="submit"]', f); btn.disabled = true; btn.textContent = 'Unlocking…';
+    try {
+      const data = await unlock(f.user.value, f.pass.value, f.remember.checked);
+      await start(data);
+    } catch (er) {
+      renderLogin(er.message === 'bad-login' ? 'Wrong username or password.' : 'Could not load the app data. Connect once to download it, then try again.');
+    }
+  });
+}
+
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w.addEventListener('statechange', () => {
+        if (w.state === 'installed' && navigator.serviceWorker.controller) toast('Update ready — reopen the app to load it.', 6000);
+        if (w.state === 'activated' && !navigator.serviceWorker.controller) toast('Ready to work offline');
+      });
+    });
+  }).catch(() => {});
+}
+
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; const b = $('#install'); if (b) b.hidden = false; });
+
+// ---------- routing ----------
+async function route() {
+  if (!S.checklist) return renderLogin();
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  document.body.classList.remove('print-mode');
+  if (parts[0] === 'records') return renderRecords();
+  if (parts[0] === 'past' && parts[1]) {
+    const ins = pastInspection(parts[1]); if (!ins) { go('#/records'); return; }
+    document.body.classList.add('print-mode');
+    const back = S.lastList || '#/records';
+    return renderReport(app, { ...S, ins }, { esc, photoURL, back, certOnly: parts[2] === 'cert' });
+  }
+  if (S.role === 'customer') return renderCustomerHome();   // customers only get the portal
+  if (parts[0] === 'new') return renderNew();
+  if (parts[0] === 'add-rig') return renderAddRig();
+  if (parts[0] === 'i' && parts[1]) {
+    if (!S.ins || S.ins.id !== parts[1]) {
+      S.ins = await db.get('inspections', parts[1]);
+      S.openSec = {}; S.filter = 'all';
+      if (!S.ins) { location.hash = '#/'; return; }
+    }
+    if (parts[2] === 'report') { document.body.classList.add('print-mode'); return renderReport(app, S, { esc, photoURL, back: `#/i/${S.ins.id}/review` }); }
+    S.tab = parts[2] || 'setup';
+    return renderInspection();
+  }
+  return renderHome();
+}
+const go = (h) => { location.hash = h; };
+
+// ---------- shared chrome ----------
+function topbar(inner = '') {
+  return `<header class="topbar">
+    <a class="brand" href="#/"><img src="assets/logo.svg" alt="" width="34" height="34"><span><b>${CONFIG.appName}</b><small>${S.role === 'customer' ? esc(S.displayName) + ' · portal' : CONFIG.standard + ' inspections'}</small></span></a>
+    <div class="top-actions">${inner}
+      <a class="btn ghost sm hide-xs" href="#/records">${icon('list')} Records</a>
+      <span class="net" id="net"></span>
+      <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
+      <button class="iconbtn" data-act="signout" aria-label="Sign out" title="Sign out">${icon('lock')}</button>
+    </div></header>`;
+}
+function netPill() {
+  const el = $('#net'); if (!el) return;
+  const on = navigator.onLine;
+  el.className = `net ${on ? 'on' : 'off'}`;
+  el.innerHTML = `${icon('wifi')}<span>${on ? 'Online' : 'Offline'}</span>`;
+}
+
+let toastT;
+function toast(msg, ms = 2600) {
+  let t = $('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms);
+}
+const buzz = () => { try { navigator.vibrate && navigator.vibrate(8); } catch (e) { /* no-op */ } };
+
+let saveT;
+function save(now = false) {
+  if (!S.ins) return;
+  S.ins.updated = Date.now();
+  clearTimeout(saveT);
+  const doSave = () => db.put('inspections', S.ins).then(() => { const s = $('#saved'); if (s) { s.textContent = 'Saved'; s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 600); } });
+  if (now) return doSave();
+  saveT = setTimeout(doSave, 350);
+}
+
+// ---------- HOME ----------
+async function renderHome() {
+  const list = (await db.all('inspections')).sort((a, b) => b.updated - a.updated);
+  const due = dueList().slice(0, 6);
+  app.innerHTML = `${topbar('<button class="btn ghost sm" id="install" hidden data-act="install">Install app</button>')}
+  <main class="wrap home">
+    <section class="hero">
+      <div>
+        <div class="eyebrow">${CONFIG.standard} · Category III</div>
+        <h1>Structure inspections</h1>
+        <p class="muted">Pick a rig and the checklist fills itself in from the rig's specs and last inspection. Works with no signal.</p>
+      </div>
+      <a class="btn primary xl" href="#/new">${icon('plus')} New inspection</a>
+    </section>
+
+    <a class="card records-link" href="#/records">
+      <div class="rl-icon">${icon('list')}</div>
+      <div><b>Inspection records</b><span class="muted sm">${S.past.filter((p) => p.status === 'Complete').length} completed inspections on file · search, filter and reprint reports</span></div>
+      ${icon('next')}
+    </a>
+
+    <section>
+      <div class="row-head"><h2>Your inspections</h2>
+        <label class="btn ghost sm">${icon('up')} Import<input type="file" accept=".json,application/json" data-act="import" hidden></label></div>
+      ${list.length ? `<div class="cards">${list.map(insCard).join('')}</div>` : `<div class="empty">No inspections on this device yet. Start one above — everything saves automatically as you go.</div>`}
+    </section>
+
+    <section>
+      <div class="row-head"><h2>Coming due</h2><span class="muted sm">From last recorded Cat III + ${CONFIG.inspectionIntervalMonths} months</span></div>
+      <div class="due">${due.map((d) => `<button class="due-row ${d.days < 0 ? 'over' : d.days < 90 ? 'soon' : ''}" data-act="start-rig" data-rig="${esc(d.rig.id)}">
+        <span><b>Rig ${esc(d.rig.name)}</b><small>${esc(d.rig.contractor)}</small></span>
+        <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>${fmtDate(d.due)}</small></span></button>`).join('')}</div>
+    </section>
+  </main>`;
+  netPill();
+  if (deferredInstall) $('#install').hidden = false;
+}
+
+function insCard(ins) {
+  const st = stats(ins, S.checklist);
+  const done = ins.status === 'complete';
+  return `<a class="card ins-card" href="#/i/${ins.id}/${done ? 'review' : 'setup'}">
+    <div class="ins-top"><div><b>Rig ${esc(ins.rig.name)}</b><span class="muted"> · ${esc(ins.rig.contractor)}</span></div>
+      <span class="chip ${done ? 'ok' : 'draft'}">${done ? 'Complete' : 'In progress'}</span></div>
+    <div class="muted sm">${esc(ins.type)} · ${fmtDate(ins.date)}${ins.inspector ? ` · ${esc(ins.inspector)}` : ''}</div>
+    <div class="bar"><i style="width:${st.pct}%"></i></div>
+    <div class="ins-meta"><span>${st.pct}% rated</span><span>${ins.findings.length} findings</span><span>${st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4} action items</span></div>
+  </a>`;
+}
+
+function dueList() {
+  const now = Date.now();
+  return Object.entries(S.history).map(([rid, h]) => {
+    const rig = S.rigs.find((r) => r.id === rid); if (!rig) return null;
+    const due = nextDue(h.date);
+    return { rig, due, days: Math.round((new Date(due) - now) / 864e5) };
+  }).filter(Boolean).sort((a, b) => a.days - b.days);
+}
+
+// ---------- NEW: pick a rig ----------
+function renderNew() {
+  const contractors = ['All', ...new Set(S.rigs.map((r) => r.contractor))];
+  app.innerHTML = `${topbar()}
+  <main class="wrap">
+    <a class="back" href="#/">${icon('back')} Inspections</a>
+    <h1 class="page-title">Which rig?</h1>
+    <div class="search">${icon('search')}<input id="q" type="search" placeholder="Rig number, serial or contractor" value="${esc(S.search)}" autocomplete="off"></div>
+    <div class="chips scroll">${contractors.map((c) => `<button class="chip-btn ${S.contractor === c ? 'on' : ''}" data-act="contractor" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div id="riglist" class="riglist"></div>
+    <a class="btn ghost block" href="#/add-rig">${icon('plus')} Rig not listed? Add it</a>
+  </main>`;
+  netPill();
+  const draw = () => {
+    const q = S.search.toLowerCase();
+    const rigs = S.rigs.filter((r) => (S.contractor === 'All' || r.contractor === S.contractor)
+      && (!q || [r.name, r.contractor, r.mastSerial, r.subSerial].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => a.contractor.localeCompare(b.contractor) || (parseFloat(a.name) - parseFloat(b.name)) || a.name.localeCompare(b.name));
+    $('#riglist').innerHTML = rigs.map((r) => {
+      const h = S.history[r.id];
+      return `<button class="card rig-card" data-act="start-rig" data-rig="${esc(r.id)}">
+        <div class="rig-no"><small>Rig</small>${esc(r.name)}</div>
+        <div class="rig-info"><b>${esc(r.contractor)}</b>
+          <span class="muted sm">${[r.mastType, r.subType, r.hookLoad ? `${r.hookLoad} kip` : ''].filter(Boolean).map(esc).join(' · ') || 'Specs not recorded'}</span>
+          <span class="mono sm">${esc(r.mastSerial || '—')} / ${esc(r.subSerial || '—')}</span></div>
+        <div class="rig-last">${h ? `<small>Last ${esc(h.type)}</small>${fmtDate(h.date)}` : '<small>No history</small>'}</div>
+      </button>`;
+    }).join('') || '<div class="empty">No rigs match.</div>';
+  };
+  draw();
+  $('#q').addEventListener('input', (e) => { S.search = e.target.value; draw(); });
+}
+
+async function startRig(rigId) {
+  const rig = S.rigs.find((r) => r.id === rigId);
+  const ins = newInspection({ rig, hist: S.history[rigId], checklist: S.checklist, inspector: await kvGet('inspector', '') });
+  await db.put('inspections', ins);
+  S.ins = ins; S.openSec = {};
+  const n = Object.keys(ins.auto).length;
+  go(`#/i/${ins.id}/setup`);
+  setTimeout(() => toast(`${n} items pre-set to N/A${ins.carried.length ? ` · ${ins.carried.length} open findings carried forward` : ''}`, 4200), 300);
+}
+
+// ---------- ADD RIG ----------
+const RIG_FIELDS = [
+  ['contractor', 'Drilling contractor', 'text'], ['name', 'Rig name / number', 'text'],
+  ['mastSerial', 'Mast serial no.', 'text'], ['subSerial', 'Substructure serial no.', 'text'],
+  ['hookLoad', 'Hook load (kip)', 'number'], ['rotaryLoad', 'Rotary load (kip)', 'number'], ['setbackLoad', 'Setback load (kip)', 'number'],
+  ['mastMfr', 'Mast manufacturer', 'text'], ['mastDate', 'Mast date of manufacture', 'date'], ['clearHeight', 'Clear height (ft)', 'number'],
+  ['mastType', 'Mast type', 'select:Cantilever,Telescoping,Box,Other'],
+  ['mainSheaveQty', 'Main cluster sheaves (qty)', 'number'], ['mainSheaveDia', 'Main cluster sheave dia. (in)', 'number'],
+  ['fastSheaveQty', 'Fast line sheaves (qty)', 'number'], ['fastSheaveDia', 'Fast line sheave dia. (in)', 'number'],
+  ['deadSheaveQty', 'Dead line sheaves (qty)', 'number'], ['deadSheaveDia', 'Dead line sheave dia. (in)', 'number'],
+  ['subMfr', 'Substructure manufacturer', 'text'], ['subDate', 'Substructure date of manufacture', 'date'],
+  ['subHeight', 'Substructure height (ft)', 'number'], ['subType', 'Substructure type', 'select:Box on Box,Self Elevating,Telescoping,Other'],
+];
+function fieldInput(f, v, attrs) {
+  const [k, label, type] = f;
+  if (type.startsWith('select:')) {
+    const opts = type.slice(7).split(',');
+    return `<label class="field"><span>${label}</span><select ${attrs(k)}><option value=""></option>${opts.map((o) => `<option ${v === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
+  }
+  return `<label class="field"><span>${label}</span><input type="${type}" ${type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(v ?? '')}" ${attrs(k)}></label>`;
+}
+function renderAddRig() {
+  app.innerHTML = `${topbar()}<main class="wrap">
+    <a class="back" href="#/new">${icon('back')} Pick a rig</a>
+    <h1 class="page-title">Add a rig</h1>
+    <form id="rigform" class="card form-grid">${RIG_FIELDS.map((f) => fieldInput(f, '', (k) => `name="${k}" ${k === 'contractor' || k === 'name' ? 'required' : ''}`)).join('')}
+      <button class="btn primary block span2" type="submit">Save rig and start inspection</button></form></main>`;
+  netPill();
+  $('#rigform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target); const rig = { id: uid() };
+    for (const [k, , type] of RIG_FIELDS) { const v = fd.get(k); rig[k] = type === 'number' ? (v === '' ? null : Number(v)) : (v || ''); }
+    await db.put('rigs', rig); S.rigs.push(rig);
+    startRig(rig.id);
+  });
+}
+
+// ---------- INSPECTION ----------
+const TABS = [['setup', 'Setup', 'doc'], ['mast', 'Mast', 'mast'], ['sub', 'Substructure', 'box'], ['findings', 'Findings', 'flag'], ['review', 'Review', 'check']];
+
+function renderInspection() {
+  const ins = S.ins; const st = stats(ins, S.checklist);
+  const body = { setup: setupTab, mast: () => checklistTab('mast'), sub: () => checklistTab('sub'), findings: findingsTab, review: reviewTab }[S.tab] || setupTab;
+  const r = 20, c = 2 * Math.PI * r;
+  app.innerHTML = `
+  <header class="ins-bar">
+    <a class="iconbtn" href="#/" aria-label="All inspections">${icon('back')}</a>
+    <div class="ins-title"><b>Rig ${esc(ins.rig.name)}</b><small>${esc(ins.rig.contractor)} · ${esc(ins.type)} · <span id="saved">Saved</span></small></div>
+    <div class="ring" title="${st.done}/${st.total} items rated"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="${r}" class="ring-bg"/><circle cx="24" cy="24" r="${r}" class="ring-fg" style="stroke-dasharray:${c};stroke-dashoffset:${c * (1 - st.pct / 100)}"/></svg><span>${st.pct}%</span></div>
+    <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
+  </header>
+  <nav class="tabs">${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
+  <main class="wrap ins-main" id="tabbody">${body(st)}</main>`;
+  afterTab();
+}
+
+function tabBadge(k, st) {
+  if (k === 'mast' || k === 'sub') {
+    let t = 0, d = 0;
+    for (const sec of S.checklist[k]) { const s = st.bySection[sec.id]; t += s.total; d += s.done; }
+    return t - d ? `<em>${t - d}</em>` : `<em class="done">${icon('check')}</em>`;
+  }
+  if (k === 'findings') { const n = S.ins.findings.length + S.ins.carried.filter((f) => !f.verify).length; return n ? `<em class="neutral">${n}</em>` : ''; }
+  return '';
+}
+
+function rerenderChrome() {
+  // refresh progress ring and tab badges without touching the tab body (keeps scroll position)
+  const st = stats(S.ins, S.checklist); const r = 20, c = 2 * Math.PI * r;
+  const ring = $('.ring'); if (ring) { $('.ring-fg', ring).style.strokeDashoffset = c * (1 - st.pct / 100); $('span', ring).textContent = `${st.pct}%`; }
+  $$('.tabs a').forEach((a, i) => { const em = $('em', a); const html = tabBadge(TABS[i][0], st); if (em) em.outerHTML = html || ''; else if (html) a.insertAdjacentHTML('beforeend', html); });
+  return st;
+}
+
+// ----- Setup tab -----
+function seg(path, options, value) {
+  return `<div class="seg">${options.map((o) => `<button type="button" class="${value === o ? 'on' : ''}" data-act="set" data-path="${path}" data-v="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
+}
+function yesno(path, label, value) {
+  return `<div class="yn"><span>${label}</span><div class="seg sm">
+    <button type="button" class="${value === true ? 'on yes' : ''}" data-act="set" data-path="${path}" data-v="true">Yes</button>
+    <button type="button" class="${value === false ? 'on no' : ''}" data-act="set" data-path="${path}" data-v="false">No</button></div></div>`;
+}
+function setupTab() {
+  const ins = S.ins; const r = ins.rig; const c = ins.conditions;
+  const sheaves = (q, d) => (q != null ? `${q} × ${d ?? '?'}″` : '—');
+  const nAuto = Object.keys(ins.auto).filter((k) => ins.ratings[k] === 'NA').length;
+  return `
+  ${ins.previous ? `<div class="banner">${icon('check')}<div><b>Pre-filled from the last ${esc(ins.previous.type)} on ${fmtDate(ins.previous.date)}</b>
+    <span>${nAuto} items set to N/A · ${Object.keys(ins.hints).length} items flagged last time · ${ins.carried.length} open findings to verify</span></div></div>`
+    : `<div class="banner">${icon('check')}<div><b>No previous inspection on file</b><span>${nAuto} items set to N/A from the rig's specs and fleet history. Check them as you go.</span></div></div>`}
+
+  <section class="card">
+    <div class="card-head"><h2>Rig</h2><button class="btn ghost sm" data-act="edit-rig">${S.editRig ? 'Done' : 'Edit specs'}</button></div>
+    ${S.editRig ? `<div class="form-grid">${RIG_FIELDS.map((f) => fieldInput(f, r[f[0]], (k) => `data-bind="rig.${k}" data-type="${f[2]}"`)).join('')}</div>` : `
+    <div class="specs">
+      <div><small>Mast S/N</small><b class="mono">${esc(r.mastSerial || '—')}</b></div>
+      <div><small>Substructure S/N</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
+      <div><small>Mast</small><b>${esc([r.mastType, r.clearHeight ? `${r.clearHeight} ft clear` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+      <div><small>Substructure</small><b>${esc([r.subType, r.subHeight ? `${r.subHeight} ft` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+      <div><small>Mast mfr.</small><b>${esc(r.mastMfr || '—')}${r.mastDate ? ` · ${r.mastDate.slice(0, 4)}` : ''}</b></div>
+      <div><small>Sub mfr.</small><b>${esc(r.subMfr || '—')}${r.subDate ? ` · ${r.subDate.slice(0, 4)}` : ''}</b></div>
+      <div class="span2"><small>Crown sheaves</small><b>Main ${sheaves(r.mainSheaveQty, r.mainSheaveDia)} · Fast ${sheaves(r.fastSheaveQty, r.fastSheaveDia)} · Dead ${sheaves(r.deadSheaveQty, r.deadSheaveDia)}</b></div>
+    </div>
+    <div class="loads">
+      <div><small>Hook load</small><b>${r.hookLoad ?? '—'}</b><i>kip</i></div>
+      <div><small>Rotary</small><b>${r.rotaryLoad ?? '—'}</b><i>kip</i></div>
+      <div><small>Setback</small><b>${r.setbackLoad ?? '—'}</b><i>kip</i></div>
+    </div>`}
+  </section>
+
+  <section class="card">
+    <h2>Inspection</h2>
+    <div class="field"><span>Type</span>${seg('type', INSPECTION_TYPES, ins.type)}</div>
+    <div class="form-grid">
+      <label class="field"><span>Date</span><input type="date" value="${esc(ins.date)}" data-bind="date"></label>
+      <label class="field"><span>Inspector</span><input type="text" value="${esc(ins.inspector)}" data-bind="inspector" placeholder="Your name" autocomplete="name"></label>
+    </div>
+    <div class="gps"><div>${icon('pin')}<span>${ins.gps ? `<b class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</b><small>±${Math.round(ins.gps.acc)} m</small>` : '<span class="muted">Location not captured</span>'}</span></div>
+      <button class="btn ghost sm" data-act="gps">${ins.gps ? 'Recapture' : 'Capture GPS'}</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Conditions</h2>
+    <div class="field"><span>Mast position</span>${seg('conditions.mastPosition', MAST_POSITIONS, c.mastPosition)}</div>
+    <div class="field"><span>Substructure position</span>${seg('conditions.subPosition', SUB_POSITIONS, c.subPosition)}</div>
+    <div class="yn-grid">
+      ${yesno('conditions.mastNameplate', 'Mast nameplate present', c.mastNameplate)}
+      ${yesno('conditions.subNameplate', 'Substructure nameplate present', c.subNameplate)}
+      ${yesno('conditions.mastCompNums', 'Mast component numbers present', c.mastCompNums)}
+      ${yesno('conditions.subCompNums', 'Sub component numbers present', c.subCompNums)}
+      ${yesno('conditions.mastDrawings', 'Mast drawings used', c.mastDrawings)}
+      ${yesno('conditions.subDrawings', 'Sub assembly drawings used', c.subDrawings)}
+    </div>
+  </section>
+  <a class="btn primary block xl" href="#/i/${ins.id}/mast">Start mast checklist ${icon('next')}</a>`;
+}
+
+// ----- Checklist tab -----
+function checklistTab(part) {
+  const st = stats(S.ins, S.checklist);
+  S.itemIndex = [];
+  const secs = S.checklist[part];
+  let todo = 0; for (const s of secs) todo += st.bySection[s.id].total - st.bySection[s.id].done;
+  return `
+  <div class="filters">
+    <div class="seg sm">${[['all', 'All'], ['todo', `To do · ${todo}`], ['issues', 'Issues']].map(([k, l]) => `<button class="${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${l}</button>`).join('')}</div>
+    <button class="btn ghost sm" data-act="expand-all" data-part="${part}">${secs.every((s) => S.openSec[s.id]) ? 'Collapse all' : 'Expand all'}</button>
+  </div>
+  <div class="legend">${['OK', 'NA', 'U', 'M'].map((k) => `<span><i class="dot ${RATING_INFO[k].tone}"></i>${RATING_INFO[k].label} ${RATING_INFO[k].long.toLowerCase()}</span>`).join('')}<span><i class="dot x"></i>X repair (pick priority)</span></div>
+  ${secs.map((sec) => sectionCard(part, sec, st.bySection[sec.id])).join('')}
+  <button class="fab" data-act="next-unrated" data-part="${part}">${icon('next')} Next unrated</button>`;
+}
+
+function sectionCard(part, sec, s) {
+  const open = !!S.openSec[sec.id];
+  const pct = s.total ? Math.round((s.done / s.total) * 100) : 100;
+  const tone = s.worst ? RATING_INFO[s.worst].tone : 'none';
+  return `<section class="sec ${open ? 'open' : ''}" id="sec-${sec.id}">
+    <button class="sec-head" data-act="toggle-sec" data-sec="${sec.id}">
+      <span class="sec-no">${esc(sec.no)}</span>
+      <span class="sec-t"><b>${esc(sec.title)}</b><span class="mini"><i style="width:${pct}%"></i></span></span>
+      <span class="sec-count ${s.done === s.total && s.total ? 'done' : ''}">${s.total ? `${s.done}/${s.total}` : icon('cam')}</span>
+      <i class="dot ${tone}" title="${s.worst ? RATING_INFO[s.worst].long : ''}"></i>
+      ${icon('chev', 'chev')}
+    </button>
+    ${open ? `<div class="sec-body">${sec.groups.map((g) => groupHTML(part, g)).join('')}
+      ${s.total - s.done > 0 ? `<button class="btn ok-all" data-act="rest-ok" data-sec="${sec.id}" data-part="${part}">${icon('check')} Mark ${s.total - s.done} remaining OK</button>` : ''}</div>` : ''}
+  </section>`;
+}
+
+function groupHTML(part, g) {
+  const items = g.items.map((it) => itemHTML(part, it)).filter(Boolean).join('');
+  if (!items) return '';
+  return `${g.title ? `<h3 class="grp">${esc(g.title)}</h3>` : ''}${items}`;
+}
+
+function itemHTML(part, it, force) {
+  const ins = S.ins; const key = `${part}:${it.key}`;
+  let idx = S.itemIndex.indexOf(key); if (idx < 0) { S.itemIndex.push(key); idx = S.itemIndex.length - 1; }
+  if (it.kind === 'text') {
+    return `<div class="item text" id="it-${idx}"><label class="field"><span>${esc(it.label)} <small class="code">${esc(it.code)}</small></span>
+      <textarea rows="2" data-bind-text="${idx}" placeholder="Notes">${esc(ins.text[key] || '')}</textarea></label></div>`;
+  }
+  if (it.kind === 'photo') {
+    return `<div class="item photo" id="it-${idx}"><div class="item-head"><span class="lbl">Photos</span></div>${photoStrip(key, idx)}</div>`;
+  }
+  const v = ins.ratings[key];
+  if (!force && S.filter === 'todo' && v) return '';
+  if (!force && S.filter === 'issues' && !(v && ISSUE.has(v))) return '';
+  const isX = v && v.startsWith('X');
+  const auto = ins.auto[key] && v === 'NA';
+  const hint = ins.hints[key];
+  const xOpen = S.xOpen[key] || (isX && false);
+  return `<div class="item ${v ? `rated t-${RATING_INFO[v].tone}` : ''}" id="it-${idx}" data-idx="${idx}">
+    <div class="item-head"><span class="code">${esc(it.code)}</span><span class="lbl">${esc(it.label)}</span>
+      ${auto ? `<span class="tag auto" title="${esc(ins.auto[key])}">auto N/A</span>` : ''}
+      ${hint ? `<span class="tag hint t-${RATING_INFO[hint].tone}" title="Rating on last inspection">last: ${hint}</span>` : ''}</div>
+    <div class="rates">
+      ${['OK', 'NA', 'U', 'M'].map((k) => `<button class="r ${RATING_INFO[k].tone} ${v === k ? 'on' : ''}" data-act="rate" data-idx="${idx}" data-v="${k}">${RATING_INFO[k].label}</button>`).join('')}
+      <button class="r x ${isX ? `on ${RATING_INFO[v].tone}` : ''}" data-act="xopen" data-idx="${idx}">${isX ? v : 'X'}</button>
+    </div>
+    ${xOpen ? `<div class="xrow">${['X1', 'X2', 'X3', 'X4'].map((k) => `<button class="xb ${RATING_INFO[k].tone} ${v === k ? 'on' : ''}" data-act="rate" data-idx="${idx}" data-v="${k}"><b>${k}</b><small>${RATING_INFO[k].long.replace('Repair ', '')}</small></button>`).join('')}</div>` : ''}
+    ${v && ISSUE.has(v) ? `<div class="issue">
+      <input type="text" placeholder="${v === 'U' ? 'Why not inspectable?' : 'Describe the condition'}" value="${esc(ins.notes[key] || '')}" data-bind-note="${idx}">
+      ${photoStrip(key, idx)}
+      ${ACTION.has(v) ? `<button class="link" data-act="finding-from" data-idx="${idx}">${icon('flag')} Log as finding</button>` : ''}
+    </div>` : ''}
+  </div>`;
+}
+
+function photoStrip(key, idx) {
+  const ids = S.ins.photos[key] || [];
+  return `<div class="photos">${ids.map((p) => `<button class="thumb" data-act="view-photo" data-photo="${p}" data-key-idx="${idx}"><img data-src="${p}" alt=""></button>`).join('')}
+    <button class="thumb add" data-act="add-photo" data-target="item:${idx}" aria-label="Add photo">${icon('cam')}</button></div>`;
+}
+
+function rerenderItem(idx) {
+  const key = S.itemIndex[idx]; const [part, ...rest] = key.split(':'); const k = rest.join(':');
+  const it = findItem(part, k);
+  const el = $(`#it-${idx}`); if (!el) return;
+  el.outerHTML = itemHTML(part, it, true);
+  hydrateThumbs($(`#it-${idx}`));
+  const st = rerenderChrome();
+  // update the section header counts
+  const sec = S.checklist[part].find((s) => s.groups.some((g) => g.items.includes(it)));
+  const s = st.bySection[sec.id]; const head = $(`#sec-${sec.id} .sec-head`);
+  if (head) {
+    $('.sec-count', head).textContent = `${s.done}/${s.total}`; $('.sec-count', head).classList.toggle('done', s.done === s.total);
+    $('.mini i', head).style.width = `${Math.round((s.done / s.total) * 100)}%`;
+    $('.dot', head).className = `dot ${s.worst ? RATING_INFO[s.worst].tone : 'none'}`;
+    const ok = $(`#sec-${sec.id} .ok-all`);
+    if (ok) { if (s.total - s.done > 0) ok.innerHTML = `${icon('check')} Mark ${s.total - s.done} remaining OK`; else ok.remove(); }
+  }
+}
+
+function findItem(part, key) {
+  for (const s of S.checklist[part]) for (const g of s.groups) for (const it of g.items) if (it.key === key) return it;
+  return null;
+}
+
+// ----- Findings tab -----
+function findingsTab() {
+  const ins = S.ins;
+  const carried = ins.carried.filter((f) => !f.verify);
+  return `
+  ${carried.length ? `<section class="card carried"><h2>Open from last inspection <span class="muted sm">(${fmtDate(ins.previous?.date)})</span></h2>
+    <p class="muted sm">Check each one and record what you found.</p>
+    ${carried.map((f) => `<div class="carry"><div><b>${esc(f.part || 'Component')} · ${esc(f.damage || '')}</b><span class="muted sm">${esc(f.notes || 'No location recorded')}</span></div>
+      <div class="seg sm"><button data-act="verify" data-id="${esc(f.id)}" data-v="Repaired">Repaired</button><button data-act="verify" data-id="${esc(f.id)}" data-v="Damaged">Still damaged</button></div></div>`).join('')}
+  </section>` : ''}
+  <div class="row-head"><h2>Findings · ${ins.findings.length}</h2><button class="btn primary" data-act="new-finding">${icon('plus')} Add finding</button></div>
+  ${ins.findings.length ? ins.findings.map((f, i) => `<button class="card finding" data-act="edit-finding" data-id="${f.id}">
+      <div class="f-no">F-${i + 1}</div>
+      <div class="f-body"><b>${esc(f.part || 'Component')} · ${esc(f.damage || '—')}</b>
+        <span class="muted sm">${esc([f.area, f.location].filter(Boolean).join(' · ') || 'No location')}</span>
+        ${f.carriedFrom ? '<span class="tag hint">carried forward</span>' : ''}</div>
+      <div class="f-side"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">${esc(f.status)}</span>
+        ${(f.damagePhotos || [])[0] ? `<img class="f-thumb" data-src="${f.damagePhotos[0]}" alt="">` : ''}</div>
+    </button>`).join('') : '<div class="empty">No findings yet. Log damaged components here, or use “Log as finding” on any X-rated checklist item.</div>'}`;
+}
+
+function findingSheet(f) {
+  const parts = Object.keys(S.damage);
+  const dmg = f.part ? S.damage[f.part] || [] : [];
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet-wrap';
+  sheet.innerHTML = `<div class="sheet" role="dialog" aria-label="Finding">
+    <div class="sheet-head"><h2>${f._new ? 'New finding' : 'Edit finding'}</h2><button class="iconbtn" data-sact="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="sheet-body">
+      <div class="field"><span>Area</span><div class="chips multi">${AREAS.map((a) => `<button type="button" class="chip-btn ${f.area === a ? 'on' : ''}" data-sact="area" data-v="${a}">${a}</button>`).join('')}</div></div>
+      <div class="field"><span>Component</span><div class="chips multi">${parts.map((p) => `<button type="button" class="chip-btn ${f.part === p ? 'on' : ''}" data-sact="part" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>
+      <div class="field"><span>Damage</span><div class="chips multi" id="dmgchips">${dmg.map((d) => `<button type="button" class="chip-btn ${f.damage === d ? 'on' : ''}" data-sact="damage" data-v="${esc(d)}">${esc(d)}</button>`).join('') || '<span class="muted sm">Pick a component first</span>'}</div></div>
+      <div class="field"><span>Location</span><input type="text" id="f-loc" value="${esc(f.location || '')}" placeholder="e.g. Upper section, DS, girt level 3">
+        <div class="chips scroll small">${LOCATION_CHIPS.map((c) => `<button type="button" class="chip-btn" data-sact="loc" data-v="${c}">+ ${c.trim()}</button>`).join('')}</div></div>
+      <label class="field"><span>Notes</span><textarea id="f-notes" rows="3" placeholder="Size, extent, recommended repair">${esc(f.notes || '')}</textarea></label>
+      <div class="field"><span>Damage photos</span><div class="photos" id="f-dp"></div></div>
+      <div class="field"><span>Status</span><div class="seg"><button type="button" class="${f.status !== 'Repaired' ? 'on no' : ''}" data-sact="status" data-v="Damaged">Damaged</button><button type="button" class="${f.status === 'Repaired' ? 'on yes' : ''}" data-sact="status" data-v="Repaired">Repaired</button></div></div>
+      <div class="field" ${f.status === 'Repaired' ? '' : 'hidden'} id="f-rp-wrap"><span>Repair photos</span><div class="photos" id="f-rp"></div></div>
+      ${f.linked ? `<div class="muted sm">Linked to checklist item ${esc(f.linked.split(':').slice(1).join(':'))}</div>` : ''}
+    </div>
+    <div class="sheet-foot">${f._new ? '' : `<button class="btn ghost danger" data-sact="delete">${icon('trash')} Delete</button>`}<button class="btn primary grow" data-sact="save">Save finding</button></div>
+  </div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const drawPhotos = () => {
+    for (const [elId, field] of [['f-dp', 'damagePhotos'], ['f-rp', 'repairPhotos']]) {
+      const ids = f[field] || [];
+      $(`#${elId}`, sheet).innerHTML = ids.map((p) => `<span class="thumb"><img data-src="${p}" alt=""></span>`).join('')
+        + `<button type="button" class="thumb add" data-act="add-photo" data-target="finding:${field}">${icon('cam')}</button>`;
+    }
+    hydrateThumbs(sheet);
+  };
+  S.sheetFinding = { f, drawPhotos, sheet };
+  drawPhotos();
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); S.sheetFinding = null; };
+  sheet.addEventListener('click', (e) => {
+    if (e.target === sheet) return close();
+    const b = e.target.closest('[data-sact]'); if (!b) return;
+    const a = b.dataset.sact; const v = b.dataset.v;
+    if (a === 'close') return close();
+    if (a === 'area' || a === 'part' || a === 'damage' || a === 'status') {
+      f[a] = v;
+      $$(`[data-sact="${a}"]`, sheet).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
+      if (a === 'status') { $$('[data-sact="status"]', sheet).forEach((x) => { x.classList.remove('yes', 'no'); if (x.dataset.v === v) x.classList.add(v === 'Repaired' ? 'yes' : 'no'); }); $('#f-rp-wrap', sheet).hidden = v !== 'Repaired'; }
+      if (a === 'part') {
+        f.damage = '';
+        $('#dmgchips', sheet).innerHTML = (S.damage[v] || []).map((d) => `<button type="button" class="chip-btn" data-sact="damage" data-v="${esc(d)}">${esc(d)}</button>`).join('');
+      }
+      buzz(); return;
+    }
+    if (a === 'loc') { const inp = $('#f-loc', sheet); inp.value = (inp.value ? `${inp.value.replace(/[,\s]+$/, '')}, ` : '') + v.trim() + (v.endsWith(' ') ? ' ' : ''); inp.focus(); return; }
+    if (a === 'delete') { if (confirm('Delete this finding?')) { S.ins.findings = S.ins.findings.filter((x) => x.id !== f.id); save(true); close(); renderInspection(); } return; }
+    if (a === 'save') {
+      f.location = $('#f-loc', sheet).value.trim(); f.notes = $('#f-notes', sheet).value.trim();
+      f.status = f.status || 'Damaged';
+      const isNew = f._new; delete f._new;
+      if (isNew) S.ins.findings.push(f); else S.ins.findings = S.ins.findings.map((x) => (x.id === f.id ? f : x));
+      save(true); close(); toast(isNew ? 'Finding added' : 'Finding updated');
+      if (S.tab === 'findings') renderInspection();
+    }
+  });
+}
+
+// ----- Review tab -----
+function reviewTab(st) {
+  const ins = S.ins; const res = result(ins, st);
+  const iss = issues(ins, S.checklist);
+  const open = ins.findings.filter((f) => f.status !== 'Repaired');
+  const unrated = st.total - st.done;
+  const pendingCarried = ins.carried.filter((f) => !f.verify).length;
+  return `
+  <section class="result t-${res.tone}">
+    <small>Overall result</small><h2>${res.title}</h2><p>${esc(res.sub)}</p>
+    <div class="result-due">Next ${esc(ins.type === 'Cat IV' ? 'Cat III' : ins.type)} due <b>${fmtDate(nextDue(ins.date))}</b></div>
+  </section>
+
+  ${unrated || pendingCarried || !ins.inspector ? `<section class="card warn"><h2>Before you finish</h2>
+    ${unrated ? `<button class="todo" data-act="goto-unrated">${icon('list')} <span>${unrated} checklist items not rated yet</span>${icon('next')}</button>` : ''}
+    ${pendingCarried ? `<a class="todo" href="#/i/${ins.id}/findings">${icon('flag')} <span>${pendingCarried} carried-forward findings to verify</span>${icon('next')}</a>` : ''}
+    ${!ins.inspector ? `<a class="todo" href="#/i/${ins.id}/setup">${icon('doc')} <span>Inspector name missing</span>${icon('next')}</a>` : ''}
+  </section>` : ''}
+
+  <section class="tiles">
+    ${[['OK', st.counts.OK, 'ok'], ['N/A', st.counts.NA, 'na'], ['U', st.counts.U, 'u'], ['M', st.counts.M, 'm'], ['X', st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4, 'x'], ['Findings', ins.findings.length, 'neutral']]
+    .map(([l, n, t]) => `<div class="tile t-${t}"><b>${n}</b><small>${l}</small></div>`).join('')}
+  </section>
+
+  ${iss.filter((i) => i.rating !== 'U').length ? `<section class="card"><h2>Action &amp; monitor items</h2>
+    ${iss.filter((i) => i.rating !== 'U').sort((a, b) => a.rating.localeCompare(b.rating)).map((i) => `<div class="iss"><span class="chip t-${RATING_INFO[i.rating].tone}">${i.rating}</span>
+      <div><b>${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} · ${esc(i.item.label)}</b><span class="muted sm">${esc(i.note || RATING_INFO[i.rating].long)}</span></div></div>`).join('')}</section>` : ''}
+  ${open.length ? `<section class="card"><h2>Open findings</h2>${open.map((f) => `<div class="iss"><span class="chip x">Open</span><div><b>${esc(f.part)} · ${esc(f.damage)}</b><span class="muted sm">${esc(f.location || '')}</span></div></div>`).join('')}</section>` : ''}
+
+  <section class="card">
+    <h2>Inspector sign-off</h2>
+    <div class="sigpad"><canvas id="sig" width="900" height="260"></canvas><span class="sig-hint">${ins.signature ? '' : 'Sign here'}</span></div>
+    <div class="sig-actions"><span class="muted sm">${esc(ins.inspector || 'Inspector')} · ${fmtDate(ins.date)}</span><button class="btn ghost sm" data-act="sig-clear">Clear</button></div>
+  </section>
+
+  <div class="actions">
+    ${ins.status === 'complete'
+    ? `<button class="btn ghost" data-act="reopen">Reopen for edits</button>`
+    : `<button class="btn primary xl" data-act="complete">${icon('check')} Mark inspection complete</button>`}
+    <a class="btn ${ins.status === 'complete' ? 'primary' : 'ghost'}" href="#/i/${ins.id}/report">${icon('doc')} Report &amp; certificate</a>
+    <button class="btn ghost" data-act="export-xlsx">${icon('down')} Excel (workbook format)</button>
+    <button class="btn ghost" data-act="export-pkg">${icon('down')} Backup file</button>
+    <button class="btn ghost danger" data-act="delete-ins">${icon('trash')} Delete inspection</button>
+  </div>`;
+}
+
+function setupSignature() {
+  const cv = $('#sig'); if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const ink = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#fff';
+  if (S.ins.signature) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0); img.src = S.ins.signature; }
+  let drawing = false, last = null;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)]; };
+  cv.addEventListener('pointerdown', (e) => { drawing = true; last = pos(e); cv.setPointerCapture(e.pointerId); $('.sig-hint').textContent = ''; });
+  cv.addEventListener('pointermove', (e) => {
+    if (!drawing) return; const p = pos(e);
+    ctx.strokeStyle = ink; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke(); last = p;
+  });
+  const end = () => { if (!drawing) return; drawing = false; S.ins.signature = cv.toDataURL('image/png'); save(); };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+}
+
+// ---------- after render ----------
+function afterTab() {
+  hydrateThumbs(app);
+  if (S.tab === 'review') setupSignature();
+}
+async function hydrateThumbs(root) {
+  for (const img of $$('img[data-src]', root)) { if (!img.src) img.src = await photoURL(img.dataset.src); }
+}
+
+function setPath(obj, path, v) {
+  const ks = path.split('.'); let o = obj;
+  while (ks.length > 1) o = o[ks.shift()];
+  o[ks[0]] = v;
+}
+
+// ---------- events ----------
+let photoTarget = null;
+const fileInput = document.createElement('input');
+fileInput.type = 'file'; fileInput.accept = 'image/*'; fileInput.multiple = true; fileInput.setAttribute('capture', 'environment');
+fileInput.addEventListener('change', async () => {
+  const files = [...fileInput.files]; fileInput.value = '';
+  if (!files.length || !photoTarget) return;
+  const ids = []; for (const f of files) ids.push(await savePhoto(f, S.ins.id));
+  const [kind, a] = photoTarget.split(':');
+  if (kind === 'item') {
+    const key = S.itemIndex[+a]; S.ins.photos[key] = [...(S.ins.photos[key] || []), ...ids]; save(); rerenderItem(+a);
+  } else if (kind === 'finding' && S.sheetFinding) {
+    const f = S.sheetFinding.f; f[a] = [...(f[a] || []), ...ids]; S.sheetFinding.drawPhotos();
+  }
+  toast(`${ids.length} photo${ids.length > 1 ? 's' : ''} saved`);
+});
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]'); if (!b || b.closest('.sheet') && !['add-photo'].includes(b.dataset.act)) return;
+  const act = b.dataset.act; const d = b.dataset;
+  const ins = S.ins;
+  switch (act) {
+    case 'theme': {
+      const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t; kvSet('theme', t); toast(t === 'light' ? 'Sunlight mode on' : 'Dark mode on'); break;
+    }
+    case 'signout':
+      if (confirm('Sign out? Inspections saved on this device stay here, but you will need the password to open the app again.')) { await signOut(); location.hash = '#/'; location.reload(); }
+      break;
+    case 'sort': S.recSort = S.recSort?.key === d.key ? { key: d.key, dir: -S.recSort.dir } : { key: d.key, dir: d.key === 'date' ? -1 : 1 }; drawRecords(); break;
+    case 'rec-csv': recordsCSV(); break;
+    case 'rig-history': S.recF = { q: `rig ${d.rig} `, contractor: 'All', type: 'All', status: 'Complete', year: 'All' }; go('#/records'); break;
+    case 'install': if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; b.hidden = true; } break;
+    case 'contractor': S.contractor = d.v; renderNew(); break;
+    case 'start-rig': startRig(d.rig); break;
+    case 'set': {
+      let v = d.v; if (v === 'true') v = true; else if (v === 'false') v = false;
+      const cur = d.path.split('.').reduce((o, k) => o?.[k], ins);
+      setPath(ins, d.path, cur === v && typeof v === 'boolean' ? null : v);
+      $$(`[data-path="${d.path}"]`).forEach((x) => { x.classList.remove('on', 'yes', 'no'); });
+      const nv = d.path.split('.').reduce((o, k) => o?.[k], ins);
+      $$(`[data-path="${d.path}"]`).forEach((x) => { let xv = x.dataset.v; if (xv === 'true') xv = true; else if (xv === 'false') xv = false; if (xv === nv) x.classList.add('on', ...(typeof nv === 'boolean' ? [nv ? 'yes' : 'no'] : [])); });
+      if (d.path === 'type') { const t = $('.ins-title small'); if (t) t.innerHTML = `${esc(ins.rig.contractor)} · ${esc(ins.type)} · <span id="saved">Saved</span>`; }
+      buzz(); save(); break;
+    }
+    case 'edit-rig': S.editRig = !S.editRig; renderInspection(); break;
+    case 'gps':
+      if (!navigator.geolocation) { toast('GPS not available on this device'); break; }
+      b.textContent = 'Locating…';
+      navigator.geolocation.getCurrentPosition((p) => { ins.gps = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; save(); renderInspection(); toast('Location captured'); },
+        () => { toast('Could not get a GPS fix'); renderInspection(); }, { enableHighAccuracy: true, timeout: 20000 });
+      break;
+    case 'filter': S.filter = d.v; renderInspection(); break;
+    case 'toggle-sec': S.openSec[d.sec] = !S.openSec[d.sec]; {
+      const part = d.sec[0] === 'M' ? 'mast' : 'sub'; const sec = S.checklist[part].find((s) => s.id === d.sec);
+      const st = stats(ins, S.checklist); const el = $(`#sec-${d.sec}`);
+      el.outerHTML = sectionCard(part, sec, st.bySection[sec.id]); hydrateThumbs($(`#sec-${d.sec}`));
+      if (S.openSec[d.sec]) $(`#sec-${d.sec}`).scrollIntoView({ block: 'start', behavior: 'smooth' });
+    } break;
+    case 'expand-all': { const all = S.checklist[d.part].every((s) => S.openSec[s.id]); S.checklist[d.part].forEach((s) => { S.openSec[s.id] = !all; }); renderInspection(); break; }
+    case 'rate': {
+      const key = S.itemIndex[+d.idx];
+      ins.ratings[key] = ins.ratings[key] === d.v && !d.v.startsWith('X') ? undefined : d.v;
+      if (ins.ratings[key] === undefined) delete ins.ratings[key];
+      if (d.v.startsWith('X')) S.xOpen[key] = false;
+      buzz(); save(); rerenderItem(+d.idx);
+      if (d.v === 'OK' || d.v === 'NA') autoAdvance(+d.idx);
+      break;
+    }
+    case 'xopen': { const key = S.itemIndex[+d.idx]; S.xOpen[key] = !S.xOpen[key]; rerenderItem(+d.idx); break; }
+    case 'rest-ok': {
+      const sec = S.checklist[d.part].find((s) => s.id === d.sec); let n = 0;
+      for (const g of sec.groups) for (const it of g.items) { const k = `${d.part}:${it.key}`; if (it.kind === 'rate' && !ins.ratings[k]) { ins.ratings[k] = 'OK'; n++; } }
+      save(); buzz(); renderInspection(); toast(`${n} items marked OK`); break;
+    }
+    case 'next-unrated': nextUnrated(d.part); break;
+    case 'goto-unrated': {
+      for (const part of ['mast', 'sub']) for (const s of S.checklist[part]) for (const g of s.groups) for (const it of g.items) {
+        if (it.kind === 'rate' && !ins.ratings[`${part}:${it.key}`]) { S.filter = 'todo'; go(`#/i/${ins.id}/${part}`); setTimeout(() => nextUnrated(part), 60); return; }
+      }
+      break;
+    }
+    case 'add-photo': photoTarget = d.target; fileInput.click(); break;
+    case 'view-photo': viewPhoto(d.photo, S.itemIndex[+d.keyIdx]); break;
+    case 'finding-from': {
+      const key = S.itemIndex[+d.idx]; const [part, ...r] = key.split(':'); const it = findItem(part, r.join(':'));
+      const sec = S.checklist[part].find((s) => s.groups.some((g) => g.items.includes(it)));
+      findingSheet({ id: uid(), _new: true, area: part === 'mast' ? 'Mast' : 'Substructure', location: `${sec.title} — ${it.label}`,
+        notes: ins.notes[key] || '', status: 'Damaged', linked: key, damagePhotos: [...(ins.photos[key] || [])] });
+      break;
+    }
+    case 'new-finding': findingSheet({ id: uid(), _new: true, status: 'Damaged', damagePhotos: [] }); break;
+    case 'edit-finding': findingSheet(JSON.parse(JSON.stringify(ins.findings.find((f) => f.id === d.id)))); break;
+    case 'verify': {
+      const f = ins.carried.find((x) => x.id === d.id); f.verify = d.v;
+      ins.findings.push({ id: uid(), carriedFrom: f.id, part: f.part, damage: f.damage, location: f.notes || '', notes: `Carried forward from ${fmtDate(ins.previous?.date)}.`, status: d.v, damagePhotos: [] });
+      save(); renderInspection(); toast(d.v === 'Repaired' ? 'Logged as repaired' : 'Logged as still damaged'); break;
+    }
+    case 'sig-clear': { const cv = $('#sig'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); ins.signature = null; $('.sig-hint').textContent = 'Sign here'; save(); break; }
+    case 'complete': {
+      const st = stats(ins, S.checklist);
+      if (st.total - st.done && !confirm(`${st.total - st.done} items are not rated. Complete anyway?`)) break;
+      ins.status = 'complete'; ins.completedAt = Date.now(); await save(true); renderInspection(); toast('Inspection complete'); break;
+    }
+    case 'reopen': ins.status = 'draft'; save(true); renderInspection(); break;
+    case 'export-xlsx': try { await exportExcel(ins, S.checklist); } catch (err) { toast(err.message); } break;
+    case 'export-pkg': await exportPackage(ins); toast('Backup file downloaded'); break;
+    case 'delete-ins': if (confirm('Delete this inspection and its photos from this device?')) { await db.deleteInspection(ins.id); S.ins = null; go('#/'); } break;
+    default: break;
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  if (e.target.matches('[data-act="import"]')) {
+    try { const ins = await importPackage(e.target.files[0]); toast(`Imported Rig ${ins.rig.name}`); renderHome(); } catch (err) { toast(err.message); }
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const t = e.target; if (!S.ins) return;
+  if (t.dataset.bind) {
+    let v = t.value; if (t.dataset.type === 'number') v = v === '' ? null : Number(v);
+    setPath(S.ins, t.dataset.bind, v);
+    if (t.dataset.bind === 'inspector') kvSet('inspector', v);
+    save();
+  } else if (t.dataset.bindNote !== undefined) { S.ins.notes[S.itemIndex[+t.dataset.bindNote]] = t.value; save(); }
+  else if (t.dataset.bindText !== undefined) { S.ins.text[S.itemIndex[+t.dataset.bindText]] = t.value; save(); }
+});
+
+function autoAdvance(idx) {
+  // gently bring the next unrated item in this section into view
+  const el = $(`#it-${idx}`); if (!el) return;
+  let n = el.nextElementSibling;
+  while (n && !(n.classList.contains('item') && !n.classList.contains('rated') && n.querySelector('.rates'))) n = n.nextElementSibling;
+  if (n) { const r = n.getBoundingClientRect(); if (r.bottom > window.innerHeight - 90) window.scrollBy({ top: r.bottom - window.innerHeight + 110, behavior: 'smooth' }); }
+}
+
+function nextUnrated(part) {
+  for (const s of S.checklist[part]) for (const g of s.groups) for (const it of g.items) {
+    const k = `${part}:${it.key}`;
+    if (it.kind === 'rate' && !S.ins.ratings[k]) {
+      if (!S.openSec[s.id]) { S.openSec[s.id] = true; renderInspection(); }
+      const idx = S.itemIndex.indexOf(k); const el = $(`#it-${idx}`);
+      if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('pulse'); setTimeout(() => el.classList.remove('pulse'), 1200); }
+      return;
+    }
+  }
+  toast(`All ${part === 'mast' ? 'mast' : 'substructure'} items are rated`);
+}
+
+async function viewPhoto(id, key) {
+  const url = await photoURL(id);
+  const w = document.createElement('div'); w.className = 'lightbox';
+  w.innerHTML = `<img src="${url}" alt=""><div class="lb-bar"><button class="btn ghost" data-lb="del">${icon('trash')} Remove</button><button class="btn primary" data-lb="close">Close</button></div>`;
+  document.body.appendChild(w);
+  w.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-lb]')?.dataset.lb;
+    if (a === 'del' && key) { S.ins.photos[key] = (S.ins.photos[key] || []).filter((p) => p !== id); await db.del('photos', id); save(); rerenderItem(S.itemIndex.indexOf(key)); }
+    if (a || e.target === w) w.remove();
+  });
+}
+
+// ---------- CUSTOMER PORTAL HOME ----------
+function rigStatus() {
+  const now = Date.now();
+  return S.rigs.map((rig) => {
+    const insps = S.past.filter((p) => p.rigId === rig.id).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const last = insps[0] ? pastInspection(insps[0].id) : null;
+    const lastCat = insps.find((p) => /cat/i.test(p.type || ''));
+    const due = lastCat ? nextDue(lastCat.date) : null;
+    const res = last ? result(last, stats(last, S.checklist)) : null;
+    return { rig, last, count: insps.length, due, days: due ? Math.round((new Date(due) - now) / 864e5) : null, res };
+  }).sort((a, b) => (a.days ?? 1e9) - (b.days ?? 1e9));
+}
+
+function renderCustomerHome() {
+  S.lastList = '#/';
+  const rows = rigStatus();
+  const overdue = rows.filter((r) => r.days != null && r.days < 0).length;
+  const soon = rows.filter((r) => r.days != null && r.days >= 0 && r.days <= 90).length;
+  const dueTxt = (r) => (r.days == null ? '<span class="muted">No Cat III on file</span>'
+    : r.days < 0 ? `<b class="c-over">${-r.days} days overdue</b>` : r.days <= 90 ? `<b class="c-soon">Due in ${r.days} days</b>` : `Due ${fmtDate(r.due)}`);
+  app.innerHTML = `${topbar()}
+  <main class="wrap wide portal">
+    <section class="hero">
+      <div><div class="eyebrow">Customer portal</div>
+        <h1>${esc(S.displayName)}</h1>
+        <p>Inspection reports and certificates for your rigs from ${esc(CONFIG.companyName)}. Open any rig to view or print its latest documents.</p></div>
+      <a class="btn primary xl" href="#/records">${icon('list')} All records</a>
+    </section>
+    <section class="tiles portal-tiles">
+      <div class="tile"><b>${rows.length}</b><small>Rigs</small></div>
+      <div class="tile"><b>${S.past.length}</b><small>Inspections on file</small></div>
+      <div class="tile t-m"><b>${soon}</b><small>Due in 90 days</small></div>
+      <div class="tile t-x"><b>${overdue}</b><small>Overdue</small></div>
+    </section>
+    <div class="row-head"><h2>Your rigs</h2><div class="search slim">${icon('search')}<input id="pq" type="search" placeholder="Find a rig or serial no." autocomplete="off"></div></div>
+    <div class="portal-rigs" id="prigs">${rows.map((r) => `<article class="card prig ${r.days != null && r.days < 0 ? 'over' : r.days != null && r.days <= 90 ? 'soon' : ''}" data-search="${esc(`rig ${r.rig.name} ${r.rig.mastSerial} ${r.rig.subSerial}`.toLowerCase())}">
+        <div class="prig-top"><div class="rig-no"><small>Rig</small>${esc(r.rig.name)}</div>
+          <div class="prig-info"><span class="mono sm">${esc(r.rig.mastSerial || '—')} / ${esc(r.rig.subSerial || '—')}</span>
+            <span class="muted sm">${esc([r.rig.mastType, r.rig.hookLoad ? `${r.rig.hookLoad} kip` : ''].filter(Boolean).join(' · '))}</span></div>
+          ${r.res ? `<span class="chip t-${r.res.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[r.res.tone]}</span>` : ''}</div>
+        <div class="prig-meta"><div><small>Last inspection</small>${r.last ? `${fmtDate(r.last.date)} · ${esc(r.last.type)}` : '—'}</div><div><small>Next Cat III</small>${dueTxt(r)}</div></div>
+        ${r.last ? `<div class="prig-actions"><a class="btn ghost sm" href="#/past/${r.last.id}">${icon('doc')} Report</a>${r.res && r.res.cert ? `<a class="btn ghost sm" href="#/past/${r.last.id}/cert">${icon('check')} Certificate</a>` : ''}${r.count > 1 ? `<button class="btn ghost sm" data-act="rig-history" data-rig="${esc(r.rig.name)}">${r.count} inspections</button>` : ''}</div>` : ''}
+      </article>`).join('')}</div>
+    <p class="muted sm portal-note">Questions about a report? Contact ${esc(CONFIG.companyName)} · ${esc(CONFIG.companyContact)}</p>
+  </main>`;
+  netPill();
+  $('#pq').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('.prig').forEach((c) => { c.hidden = q && !c.dataset.search.includes(q); }); });
+}
+
+// ---------- RECORDS: every inspection in the workbook + this device ----------
+const CODE_TO = { o: 'OK', n: 'NA', u: 'U', m: 'M', 1: 'X1', 2: 'X2', 3: 'X3', 4: 'X4' };
+
+function pastInspection(id) {
+  if (S.pastCache[id]) return S.pastCache[id];
+  const p = S.past.find((x) => x.id === id); if (!p) return null;
+  const ratings = {};
+  for (const part of ['mast', 'sub']) {
+    const codes = p.r[part] || '';
+    rateItems(S.checklist, part).forEach((it, i) => { const v = CODE_TO[codes[i]]; if (v) ratings[`${part}:${it.key}`] = v; });
+  }
+  const ins = { ...p, ratings, notes: {}, photos: {}, auto: {}, hints: {}, carried: [], signature: null, source: 'Workbook' };
+  S.pastCache[id] = ins;
+  return ins;
+}
+
+function recordRow(ins, source) {
+  const st = stats(ins, S.checklist); const res = result(ins, st);
+  const open = ins.findings.filter((f) => f.status !== 'Repaired').length;
+  const status = source === 'App' ? (ins.status === 'complete' ? 'Complete' : 'In Progress') : ins.status;
+  return {
+    id: ins.id, source, date: ins.date, rig: ins.rig.name, contractor: ins.rig.contractor, type: ins.type || '—',
+    inspector: ins.inspector || '', status, findings: ins.findings.length, open,
+    actions: st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4, x1: st.counts.X1, rated: st.done,
+    result: st.done ? res : null, mastSerial: ins.rig.mastSerial || '', subSerial: ins.rig.subSerial || '',
+    href: source === 'App' ? `#/i/${ins.id}/report` : `#/past/${ins.id}`,
+  };
+}
+
+async function renderRecords() {
+  S.lastList = '#/records';
+  const cust = S.role === 'customer';
+  const local = cust ? [] : await db.all('inspections');
+  S.records = [...local.map((i) => recordRow(i, 'App')), ...S.past.map((p) => recordRow(pastInspection(p.id), 'Workbook'))];
+  S.recF ||= { q: '', contractor: 'All', type: 'All', status: 'Complete', year: 'All' };
+  S.recSort ||= { key: 'date', dir: -1 };
+  const uniq = (k) => ['All', ...[...new Set(S.records.map((r) => r[k]))].filter(Boolean).sort()];
+  const years = ['All', ...[...new Set(S.records.map((r) => r.date.slice(0, 4)))].sort().reverse()];
+  const sel = (k, opts, label) => `<label class="field"><span>${label}</span><select data-recf="${k}">${opts.map((o) => `<option ${S.recF[k] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+  app.innerHTML = `${topbar()}
+  <main class="wrap wide">
+    <a class="back" href="#/">${icon('back')} Home</a>
+    <div class="row-head" style="margin-top:4px"><h1 class="page-title" style="margin:0">${cust ? 'Your inspection records' : 'Inspection records'}</h1>
+      <button class="btn ghost sm" data-act="rec-csv">${icon('down')} Export CSV</button></div>
+    <div class="search">${icon('search')}<input id="rq" type="search" placeholder="Search rig, contractor, serial no., inspector or ID" value="${esc(S.recF.q)}" autocomplete="off"></div>
+    <div class="rec-filters ${cust ? 'two' : ''}">
+      ${cust ? '' : sel('contractor', uniq('contractor'), 'Contractor')}
+      ${sel('type', uniq('type'), 'Type')}
+      ${cust ? '' : sel('status', ['All', 'Complete', 'In Progress', 'Unknown'], 'Status')}
+      ${sel('year', years, 'Year')}
+    </div>
+    <div class="rec-summary" id="recsum"></div>
+    <div class="table-box"><table class="rec">
+      <thead><tr>${(cust
+    ? [['date', 'Date'], ['rig', 'Rig'], ['type', 'Type'], ['findings', 'Findings', 'hide-sm'], ['actions', 'Action items', 'hide-sm'], ['result', 'Result']]
+    : [['date', 'Date'], ['rig', 'Rig'], ['contractor', 'Contractor'], ['type', 'Type'], ['inspector', 'Inspector', 'hide-sm'], ['findings', 'Findings'], ['actions', 'Action items', 'hide-sm'], ['result', 'Result'], ['source', 'Source', 'hide-sm']])
+    .map(([k, l, c]) => `<th class="${c || ''}"><button data-act="sort" data-key="${k}">${l}<span class="sort" data-sortkey="${k}"></span></button></th>`).join('')}<th>${cust ? '<span class="th-plain">Documents</span>' : ''}</th></tr></thead>
+      <tbody id="recbody"></tbody>
+    </table></div>
+  </main>`;
+  netPill();
+  $('#rq').addEventListener('input', (e) => { S.recF.q = e.target.value; drawRecords(); });
+  $$('[data-recf]').forEach((x) => x.addEventListener('change', () => { S.recF[x.dataset.recf] = x.value; drawRecords(); }));
+  drawRecords();
+}
+
+function filteredRecords() {
+  const f = S.recF; const q = f.q.trim() ? f.q.toLowerCase().replace(/^\s+/, '') : '';
+  const rows = S.records.filter((r) => (f.contractor === 'All' || r.contractor === f.contractor) && (f.type === 'All' || r.type === f.type)
+    && (f.status === 'All' || r.status === f.status) && (f.year === 'All' || r.date.startsWith(f.year))
+    && (!q || ` ${[`rig ${r.rig}`, r.contractor, r.mastSerial, r.subSerial, r.inspector, r.id].join(' ')} `.toLowerCase().includes(q)));
+  const { key, dir } = S.recSort;
+  const val = (r) => (key === 'rig' ? (parseFloat(r.rig) || 0) : key === 'result' ? (r.result ? { ok: 0, m: 1, x: 2 }[r.result.tone] : -1) : r[key]);
+  return rows.sort((a, b) => { const A = val(a), B = val(b); return (A > B ? 1 : A < B ? -1 : 0) * dir || (a.date < b.date ? 1 : -1); });
+}
+
+function drawRecords() {
+  const rows = filteredRecords();
+  const done = rows.filter((r) => r.status === 'Complete');
+  $('#recsum').innerHTML = `<b>${rows.length}</b> inspection${rows.length === 1 ? '' : 's'} · ${new Set(rows.map((r) => `${r.contractor}|${r.rig}`)).size} rigs · ${rows.reduce((a, r) => a + r.findings, 0)} findings (${rows.reduce((a, r) => a + r.open, 0)} open)`;
+  $$('.sort').forEach((s) => { s.textContent = s.dataset.sortkey === S.recSort.key ? (S.recSort.dir > 0 ? ' ▲' : ' ▼') : ''; });
+  const cust = S.role === 'customer';
+  const resChip = (r) => (r.result ? `<span class="chip t-${r.result.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[r.result.tone]}</span>` : '<span class="muted sm">No checklist</span>');
+  $('#recbody').innerHTML = rows.map((r) => (cust ? `<tr data-href="${r.href}" tabindex="0">
+      <td class="nowrap">${fmtDate(r.date)}</td>
+      <td><b>Rig ${esc(r.rig)}</b><div class="muted sm mono">${esc(r.mastSerial || '')}</div></td>
+      <td class="nowrap">${esc(r.type)}</td>
+      <td class="num hide-sm">${r.findings}${r.open ? ` <span class="open">· ${r.open} open</span>` : ''}</td>
+      <td class="num hide-sm">${r.actions || '–'}</td>
+      <td>${resChip(r)}</td>
+      <td class="docs"><a class="btn ghost sm" href="${r.href}">${icon('doc')}<span class="hide-xs">Report</span></a>${r.result && r.result.cert ? `<a class="btn ghost sm" href="${r.href}/cert">${icon('check')}<span class="hide-xs">Certificate</span></a>` : ''}</td></tr>`
+    : `<tr data-href="${r.href}" tabindex="0">
+      <td class="nowrap">${fmtDate(r.date)}</td>
+      <td><b>Rig ${esc(r.rig)}</b></td>
+      <td>${esc(r.contractor)}</td>
+      <td class="nowrap">${esc(r.type)}${r.status !== 'Complete' ? ` <span class="chip draft">${esc(r.status)}</span>` : ''}</td>
+      <td class="hide-sm">${esc(r.inspector || '—')}</td>
+      <td class="num">${r.findings}${r.open ? ` <span class="open">· ${r.open} open</span>` : ''}</td>
+      <td class="num hide-sm">${r.actions || '–'}</td>
+      <td>${resChip(r)}</td>
+      <td class="hide-sm"><span class="src ${r.source === 'App' ? 'app' : ''}">${r.source}</span></td>
+      <td class="go">${icon('doc')}</td></tr>`)).join('')
+    || '<tr><td colspan="10" class="empty-row">No inspections match these filters.</td></tr>';
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('a, button')) return;
+  const tr = e.target.closest('tr[data-href]'); if (tr) go(tr.dataset.href);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('tr[data-href]')) go(e.target.dataset.href);
+});
+
+function recordsCSV() {
+  const rows = filteredRecords();
+  const head = ['Inspection ID', 'Date', 'Contractor', 'Rig', 'Type', 'Inspector', 'Status', 'Findings', 'Open findings', 'Action items', 'Result', 'Mast S/N', 'Substructure S/N', 'Source'];
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [head.map(q).join(','), ...rows.map((r) => [r.id, r.date, r.contractor, r.rig, r.type, r.inspector, r.status, r.findings, r.open, r.actions, r.result ? r.result.title : '', r.mastSerial, r.subSerial, r.source].map(q).join(','))];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' }));
+  a.download = `RigCheck_records_${today()}.csv`; a.click();
+}
+
+boot();

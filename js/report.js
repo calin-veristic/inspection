@@ -1,0 +1,182 @@
+// Printable report + certificate, built from the live inspection. Print → "Save as PDF".
+import { CONFIG } from './config.js';
+import { RATING_INFO, stats, result, nextDue, issues, fmtDate } from './model.js';
+
+const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : '—');
+
+export async function renderReport(app, S, { esc, photoURL, back, certOnly = false }) {
+  const ins = S.ins; const r = ins.rig; const st = stats(ins, S.checklist); const res = result(ins, st);
+  const iss = issues(ins, S.checklist);
+  const actions = iss.filter((i) => i.rating !== 'U' );
+  const notInsp = iss.filter((i) => i.rating === 'U');
+  const due = nextDue(ins.date);
+  const certNo = `${(r.contractor || 'XX').slice(0, 3).toUpperCase()}${r.name}-${ins.date.replace(/-/g, '').slice(2)}`;
+  const xCount = st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4;
+
+  const secRows = (part) => S.checklist[part].map((sec) => {
+    const s = st.bySection[sec.id];
+    if (!s.total) return '';
+    const allNA = s.counts.NA === s.total;
+    return `<tr class="${allNA ? 'dim' : ''}"><td><span class="mono">${esc(sec.no)}</span> ${esc(sec.title)}</td>
+      <td class="n">${s.counts.OK || '–'}</td><td class="n">${s.counts.U || '–'}</td><td class="n">${s.counts.M || '–'}</td>
+      <td class="n">${s.counts.X ? `<b class="xv">${s.counts.X}</b>` : '–'}</td><td class="n">${s.counts.NA || '–'}</td></tr>`;
+  }).join('');
+
+  const head = (n) => `<div class="rp-run"><span><b>${esc(CONFIG.companyName)}</b> · ${esc(r.contractor)} Rig ${esc(r.name)} · ${esc(ins.type)} · ${fmtDate(ins.date)}</span><span>Page ${n}</span></div>`;
+  const foot = `<div class="rp-foot"><span>${esc(CONFIG.companyContact)}</span><span>This report is valid only in its entirety.</span></div>`;
+
+  app.innerHTML = `
+  <div class="rp-toolbar no-print">
+    <a class="btn ghost" href="${back}">← Back</a>
+    <span class="grow"></span>
+    <label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>
+    <button class="btn primary" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+  <div class="rp">
+    <!-- PAGE 1 -->
+    <section class="rp-page">
+      <div class="rp-band"><div class="rp-brand"><img src="assets/logo.svg" alt=""><div><b>${esc(CONFIG.companyName)}</b><small>${esc(CONFIG.companyTagline)}</small></div></div>
+        <div class="rp-id">Inspection ID <b class="mono">${esc(ins.id)}</b><br>Page 1</div></div>
+      <div class="rp-eyebrow">${esc(CONFIG.standard)} · ${esc(ins.type)} Inspection</div>
+      <h1>Mast &amp; Substructure Inspection Report</h1>
+      <div class="rp-sub"><b>${esc(r.contractor)} · Rig ${esc(r.name)}</b> · Inspected ${fmtDate(ins.date)}${ins.inspector ? ` by ${esc(ins.inspector)}` : ''}</div>
+
+      <h2>1 · Rig identification</h2>
+      <div class="rp-grid3">
+        <div><small>Mast serial no.</small><b class="mono">${esc(r.mastSerial || '—')}</b></div>
+        <div><small>Mast manufacturer</small><b>${esc(r.mastMfr || '—')}${r.mastDate ? ` · ${r.mastDate.slice(0, 4)}` : ''}</b></div>
+        <div><small>Mast type</small><b>${esc([r.mastType, r.clearHeight ? `${r.clearHeight} ft clear` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+        <div><small>Substructure serial no.</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
+        <div><small>Substructure manufacturer</small><b>${esc(r.subMfr || '—')}${r.subDate ? ` · ${r.subDate.slice(0, 4)}` : ''}</b></div>
+        <div><small>Substructure type</small><b>${esc([r.subType, r.subHeight ? `${r.subHeight} ft` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+      </div>
+      <div class="rp-loads">
+        <div><small>Rated static hook load</small><b>${r.hookLoad ?? '—'} <i>kip</i></b></div>
+        <div><small>Rated rotary load</small><b>${r.rotaryLoad ?? '—'} <i>kip</i></b></div>
+        <div><small>Rated setback load</small><b>${r.setbackLoad ?? '—'} <i>kip</i></b></div>
+      </div>
+
+      <h2>2 · Inspection conditions</h2>
+      <div class="rp-kv">
+        <div><span>Mast position</span><b>${esc(ins.conditions.mastPosition || '—')}</b></div>
+        <div><span>Substructure position</span><b>${esc(ins.conditions.subPosition || '—')}</b></div>
+        <div><span>Nameplates (mast / sub)</span><b>${yn(ins.conditions.mastNameplate)} / ${yn(ins.conditions.subNameplate)}</b></div>
+        <div><span>Component nos. (mast / sub)</span><b>${yn(ins.conditions.mastCompNums)} / ${yn(ins.conditions.subCompNums)}</b></div>
+        <div><span>Drawings used (mast / sub)</span><b>${yn(ins.conditions.mastDrawings)} / ${yn(ins.conditions.subDrawings)}</b></div>
+        <div><span>GPS location</span><b class="mono">${ins.gps ? `${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}` : '—'}</b></div>
+      </div>
+
+      <div class="rp-result">
+        <div class="rp-res t-${res.tone}"><small>3 · Overall result</small><b>${res.title}</b><p>${esc(res.sub)}</p>
+          <p>Next Category III inspection due: <b>${fmtDate(due)}</b></p></div>
+        <div class="rp-tiles">
+          <div><b class="c-ok">${st.counts.OK}</b><small>Items OK</small></div>
+          <div><b class="c-x">${xCount}</b><small>Action items</small></div>
+          <div><b class="c-u">${st.counts.U}</b><small>Not inspectable</small></div>
+          <div><b>${ins.findings.length}</b><small>Findings · ${ins.findings.filter((f) => f.status === 'Repaired').length} fixed</small></div>
+        </div>
+      </div>
+      ${foot}
+    </section>
+
+    <!-- PAGE 2 -->
+    <section class="rp-page">
+      ${head(2)}
+      <h2>4 · Results by section</h2>
+      <div class="rp-two">
+        <div><h3>Mast</h3><table class="rp-t"><thead><tr><th>Section</th><th>OK</th><th>U</th><th>M</th><th>X</th><th>N/A</th></tr></thead><tbody>${secRows('mast')}</tbody></table></div>
+        <div><h3>Substructure</h3><table class="rp-t"><thead><tr><th>Section</th><th>OK</th><th>U</th><th>M</th><th>X</th><th>N/A</th></tr></thead><tbody>${secRows('sub')}</tbody></table></div>
+      </div>
+      <h2>5 · Action &amp; monitor items</h2>
+      ${actions.length ? `<table class="rp-t rp-act"><tbody>${actions.sort((a, b) => a.rating.localeCompare(b.rating)).map((i) => `<tr>
+        <td class="mono">${i.part === 'mast' ? 'M' : 'S'} ${esc(i.item.code)}</td><td><b>${esc(i.item.label)}</b>${i.note ? ` — ${esc(i.note)}` : ''}</td>
+        <td class="rt"><span class="rp-chip t-${RATING_INFO[i.rating].tone}">${i.rating} · ${RATING_INFO[i.rating].long.replace('Repair ', '')}</span></td></tr>`).join('')}</tbody></table>` : '<p class="rp-muted">None.</p>'}
+      <div class="rp-notes">
+        <div><b>Not inspectable (U) — ${notInsp.length} items</b><p>${notInsp.map((i) => `${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} ${esc(i.item.label)}${i.note ? ` (${esc(i.note)})` : ''}`).join('; ') || 'None.'}</p></div>
+        <div><b>Rating key</b><p>OK acceptable · U unable to inspect · M monitor · N/A not applicable · X1 immediate · X2 next rig move · X3 next maintenance · X4 next Cat III</p></div>
+      </div>
+      ${foot}
+    </section>
+
+    <!-- PAGE 3 -->
+    <section class="rp-page">
+      ${head(3)}
+      <h2>6 · Findings</h2>
+      ${ins.findings.length ? `<table class="rp-t"><thead><tr><th>No.</th><th>Area</th><th>Component</th><th>Damage</th><th>Location / notes</th><th class="rt">Status</th></tr></thead><tbody>
+        ${ins.findings.map((f, i) => `<tr><td><b>F-${i + 1}</b></td><td>${esc(f.area || '—')}</td><td>${esc(f.part || '—')}</td><td>${esc(f.damage || '—')}</td>
+          <td>${esc(f.location || '')}${f.notes ? `<div class="rp-muted">${esc(f.notes)}</div>` : ''}</td>
+          <td class="rt"><span class="rp-chip ${f.status === 'Repaired' ? 't-ok' : 't-x'}">${esc(f.status)}</span></td></tr>`).join('')}</tbody></table>` : '<p class="rp-muted">No findings recorded.</p>'}
+      ${commentsBlock(ins, S, esc)}
+      <div id="rp-photos"></div>
+      ${foot}
+    </section>
+
+    <!-- SIGN-OFF -->
+    <section class="rp-page rp-sign">
+      ${head(4)}
+      <h2>7 · Certification &amp; sign-off</h2>
+      <div class="rp-sig3">
+        <div><small>Inspected by</small><div class="rp-sigline">${ins.signature ? `<img src="${ins.signature}" alt="Signature">` : ''}</div><b>${esc(ins.inspector || '[Inspector name]')}</b><span>Date: ${fmtDate(ins.date)}</span></div>
+        <div><small>Reviewed &amp; approved by</small><div class="rp-sigline"></div><b>[Engineer name], P.E.</b><span>License No. [_____]</span></div>
+        <div class="rp-due"><small>Next Cat. III due</small><b>${fmtDate(due)}</b></div>
+      </div>
+      ${foot}
+    </section>
+
+    <!-- CERTIFICATE -->
+    <section class="rp-cert" id="cert">
+      <div class="c-frame"><div class="c-inner">
+        <div class="rp-brand dark"><img src="assets/logo.svg" alt=""><div><b>${esc(CONFIG.companyName)}</b><small>${esc(CONFIG.companyTagline)}</small></div></div>
+        <h1>CERTIFICATE OF INSPECTION</h1>
+        <div class="c-sub">${esc(CONFIG.standard)} · ${esc(ins.type)} · Drilling Structure</div>
+        <p class="c-stmt">${res.cert
+    ? `This certifies that the mast and substructure identified below were inspected in accordance with ${esc(CONFIG.standard)}, ${esc(ins.type)}, and on the date of inspection were found <b>${res.tone === 'ok' ? 'fit for service' : 'fit for service at the nameplate ratings shown'}</b>${res.tone === 'ok' ? ' at the nameplate ratings shown' : ', subject to the conditions in the inspection report'} (ID ${esc(ins.id)}).`
+    : '<b>Certificate withheld:</b> items requiring immediate repair (X1) were found. A certificate can be issued after repairs are verified.'}</p>
+        <div class="c-grid">
+          <div><small>Owner</small><b>${esc(r.contractor)}</b></div><div><small>Rig</small><b>Rig ${esc(r.name)}</b></div>
+          <div><small>Mast S/N</small><b class="mono">${esc(r.mastSerial || '—')}</b></div><div><small>Substructure S/N</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
+          <div><small>Rated static hook load</small><b>${r.hookLoad ?? '—'} kip</b></div><div><small>Rated rotary / setback</small><b>${r.rotaryLoad ?? '—'} / ${r.setbackLoad ?? '—'} kip</b></div>
+          <div><small>Date of inspection</small><b>${fmtDate(ins.date)}</b></div><div class="hi"><small>Next inspection due</small><b>${fmtDate(due)}</b></div>
+        </div>
+        <div class="c-sigs">
+          <div><div class="rp-sigline">${ins.signature ? `<img src="${ins.signature}" alt="">` : ''}</div><b>${esc(ins.inspector || '[Inspector name]')}</b><span>Inspector</span></div>
+          <img class="c-seal" src="assets/seal.svg" alt="">
+          <div class="rt"><div class="rp-sigline"></div><b>[Engineer name], P.E.</b><span>Engineer of record</span></div>
+        </div>
+        <div class="c-foot"><span>Certificate No. <b class="mono">${esc(certNo)}</b></span><span>Valid only with inspection report ${esc(ins.id)} and while the structure remains unmodified.</span></div>
+      </div></div>
+    </section>
+  </div>`;
+
+  document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; });
+  if (certOnly) {
+    app.querySelectorAll('.rp-page').forEach((el) => el.remove());
+    document.querySelector('.rp-opt').remove();
+    if (!res.cert) document.getElementById('cert').insertAdjacentHTML('beforebegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
+    return;
+  }
+
+  // photo log: findings photos first, then checklist issue photos
+  const shots = [];
+  ins.findings.forEach((f, i) => {
+    (f.damagePhotos || []).forEach((p) => shots.push({ p, cap: `F-${i + 1} · ${f.part || ''} ${f.damage || ''} — damage` }));
+    (f.repairPhotos || []).forEach((p) => shots.push({ p, cap: `F-${i + 1} — repair` }));
+  });
+  for (const [key, ids] of Object.entries(ins.photos)) {
+    const [part, ...k] = key.split(':'); const code = k.join(':').split(' ')[0];
+    ids.forEach((p) => { if (!shots.some((s) => s.p === p)) shots.push({ p, cap: `${part === 'mast' ? 'Mast' : 'Sub'} ${code}` }); });
+  }
+  if (shots.length) {
+    const html = await Promise.all(shots.slice(0, 24).map(async (s) => `<figure><img src="${await photoURL(s.p)}" alt=""><figcaption>${esc(s.cap)}</figcaption></figure>`));
+    document.getElementById('rp-photos').innerHTML = `<h2>Photo log</h2><div class="rp-photos">${html.join('')}</div>`;
+  }
+}
+
+function commentsBlock(ins, S, esc) {
+  const rows = [];
+  for (const part of ['mast', 'sub']) for (const sec of S.checklist[part]) for (const g of sec.groups) for (const it of g.items) {
+    const t = ins.text[`${part}:${it.key}`];
+    if (it.kind === 'text' && t && t.trim()) rows.push(`<div><b>${part === 'mast' ? 'Mast' : 'Substructure'} · ${esc(sec.title)}:</b> ${esc(t)}</div>`);
+  }
+  return rows.length ? `<h2>Comments</h2><div class="rp-comments">${rows.join('')}</div>` : '';
+}

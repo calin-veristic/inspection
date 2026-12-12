@@ -1,0 +1,142 @@
+// Inspection data model, auto-fill rules and scoring.
+import { CONFIG } from './config.js';
+
+export const RATING_INFO = {
+  OK: { label: 'OK', long: 'Acceptable', tone: 'ok' },
+  NA: { label: 'N/A', long: 'Not applicable', tone: 'na' },
+  U: { label: 'U', long: 'Unable to inspect', tone: 'u' },
+  M: { label: 'M', long: 'Monitor', tone: 'm' },
+  X1: { label: 'X1', long: 'Repair immediately', tone: 'x', excel: 'X1 (immediate)' },
+  X2: { label: 'X2', long: 'Repair by next rig move', tone: 'x', excel: 'X2 (next rig move)' },
+  X3: { label: 'X3', long: 'Repair at next maintenance', tone: 'xm', excel: 'X3 (next maintenance)' },
+  X4: { label: 'X4', long: 'Repair by next Cat III', tone: 'xm', excel: 'X4 (next cat III)' },
+};
+export const ISSUE = new Set(['U', 'M', 'X1', 'X2', 'X3', 'X4']);
+export const ACTION = new Set(['X1', 'X2', 'X3', 'X4']);
+
+export const MAST_POSITIONS = ['Standing', 'Lying down (elevated)', 'Lying down (ground level)', 'Disassembled'];
+export const SUB_POSITIONS = ['Elevated', 'Lowered', 'Disassembled'];
+export const INSPECTION_TYPES = ['Cat III', 'Cat IV', 'Incident'];
+export const AREAS = ['Crown', 'Mast', 'Drill floor', 'Substructure', 'Other'];
+export const LOCATION_CHIPS = ['DS', 'ODS', 'Upper section', 'Middle section', 'Lower section', 'Top box', 'Middle box', 'Bottom box', 'V-door side', 'Drawworks side', 'Bay '];
+
+export const uid = () => Math.random().toString(16).slice(2, 10);
+export const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+
+export function rateItems(checklist, part) {
+  const out = [];
+  for (const sec of checklist[part]) for (const g of sec.groups) for (const it of g.items) if (it.kind === 'rate') out.push({ ...it, section: sec });
+  return out;
+}
+
+// Rules that decide which items do not apply to a rig, from its specs.
+// Each rule returns true when the item should default to N/A.
+const SPEC_RULES = [
+  { why: 'Mast is not telescoping', part: 'mast', match: (it) => /^11/.test(it.code) || /^10\.2[bc]/.test(it.code), when: (rig) => !/telesc/i.test(rig.mastType || '') },
+  { why: 'No dead line sheaves recorded', part: 'mast', match: (it) => /^6[a-d]$/.test(it.code), when: (rig) => rig.deadSheaveQty === 0 },
+  { why: 'Substructure is not self-elevating', part: 'sub', match: (it) => /^12\.[cef]$/.test(it.code), when: (rig) => !/self|telesc/i.test(rig.subType || '') },
+];
+
+/**
+ * Build the starting answers for a new inspection.
+ * Priority: last inspection of this rig → spec rules → fleet-wide N/A (for rigs with no history).
+ */
+export function prefill(checklist, rig, hist) {
+  const ratings = {}; const auto = {}; const hints = {};
+  for (const part of ['mast', 'sub']) {
+    const prev = hist ? hist[part] || {} : null;
+    for (const it of rateItems(checklist, part)) {
+      const key = `${part}:${it.key}`;
+      if (prev) {
+        const p = prev[it.key];
+        if (p === 'NA') { ratings[key] = 'NA'; auto[key] = `N/A on last inspection (${hist.date})`; continue; }
+        if (p && p !== 'OK') hints[key] = p;
+      }
+      const rule = SPEC_RULES.find((r) => r.part === part && r.match(it) && r.when(rig));
+      if (rule) { ratings[key] = 'NA'; auto[key] = rule.why; continue; }
+      if (!prev && checklist.fleetNA[part][it.key]) { ratings[key] = 'NA'; auto[key] = 'N/A on 90%+ of fleet inspections'; }
+    }
+  }
+  return { ratings, auto, hints };
+}
+
+export function newInspection({ rig, hist, checklist, inspector }) {
+  const { ratings, auto, hints } = prefill(checklist, rig, hist);
+  const carried = (hist?.openFindings || []).map((f) => ({ ...f, verify: null }));
+  return {
+    id: uid(), created: Date.now(), updated: Date.now(), status: 'draft',
+    rigId: rig.id, rig: { ...rig }, type: 'Cat III', date: today(), inspector: inspector || '',
+    gps: null, previous: hist ? { id: hist.inspectionId, date: hist.date, type: hist.type } : null,
+    conditions: {
+      mastPosition: hist?.mastPosition || '', subPosition: hist?.subPosition || '',
+      mastNameplate: null, mastCompNums: null, mastDrawings: null,
+      subNameplate: null, subCompNums: null, subDrawingAvail: null, subDrawings: null,
+    },
+    ratings, auto, hints, notes: {}, text: {}, photos: {},
+    findings: [], carried, signature: null, completedAt: null,
+  };
+}
+
+export function stats(ins, checklist) {
+  const res = { total: 0, done: 0, counts: { OK: 0, NA: 0, U: 0, M: 0, X1: 0, X2: 0, X3: 0, X4: 0 }, bySection: {} };
+  for (const part of ['mast', 'sub']) {
+    for (const sec of checklist[part]) {
+      const s = { total: 0, done: 0, worst: null, counts: { OK: 0, NA: 0, U: 0, M: 0, X: 0 } };
+      for (const g of sec.groups) for (const it of g.items) {
+        if (it.kind !== 'rate') continue;
+        s.total++; res.total++;
+        const v = ins.ratings[`${part}:${it.key}`];
+        if (!v) continue;
+        s.done++; res.done++; res.counts[v]++;
+        s.counts[v.startsWith('X') ? 'X' : v]++;
+        if (worse(v, s.worst)) s.worst = v;
+      }
+      res.bySection[sec.id] = s;
+    }
+  }
+  res.pct = res.total ? Math.round((res.done / res.total) * 100) : 0;
+  return res;
+}
+
+const ORDER = ['OK', 'NA', 'U', 'M', 'X4', 'X3', 'X2', 'X1'];
+export function worse(a, b) { return b == null || ORDER.indexOf(a) > ORDER.indexOf(b); }
+
+export function result(ins, st) {
+  const open = ins.findings.filter((f) => f.status !== 'Repaired').length;
+  const c = st.counts;
+  if (c.X1 > 0) return { tone: 'x', title: 'Not fit for service', sub: `${c.X1} item(s) need immediate repair before operation.`, cert: false };
+  if (open || c.X2 || c.X3 || c.X4) return { tone: 'm', title: 'Fit for service — with conditions', sub: conditionsText(ins, st, open), cert: true };
+  return { tone: 'ok', title: 'Fit for service', sub: 'No open findings or action items.', cert: true };
+}
+
+function conditionsText(ins, st, open) {
+  const parts = [];
+  if (open) parts.push(`${open} open finding${open > 1 ? 's' : ''}`);
+  if (st.counts.X2) parts.push(`${st.counts.X2} by next rig move`);
+  if (st.counts.X3) parts.push(`${st.counts.X3} at next maintenance`);
+  if (st.counts.X4) parts.push(`${st.counts.X4} by next Cat III`);
+  return parts.join(' · ');
+}
+
+export function nextDue(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00');
+  d.setMonth(d.getMonth() + CONFIG.inspectionIntervalMonths);
+  return d.toISOString().slice(0, 10);
+}
+
+export function issues(ins, checklist) {
+  const out = [];
+  for (const part of ['mast', 'sub']) for (const it of rateItems(checklist, part)) {
+    const key = `${part}:${it.key}`; const v = ins.ratings[key];
+    if (v && ISSUE.has(v)) out.push({ part, key, item: it, rating: v, note: ins.notes[key] || '' });
+  }
+  return out;
+}
+
+export function rigTitle(r) { return `${r.contractor} · Rig ${r.name}`; }
+
+export function fmtDate(s) {
+  if (!s) return '—';
+  const d = new Date(s + 'T12:00:00');
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}

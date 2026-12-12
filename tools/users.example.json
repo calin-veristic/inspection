@@ -1,0 +1,5 @@
+[
+  { "username": "admin",  "password": "CHANGE-ME", "role": "admin", "displayName": "Admin" },
+  { "username": "cactus", "password": "CHANGE-ME", "role": "customer", "contractor": "Cactus Drilling", "displayName": "Cactus Drilling" },
+  { "username": "expand", "password": "CHANGE-ME", "role": "customer", "contractor": "Expand Drilling Company", "displayName": "Expand Drilling" }
+]
