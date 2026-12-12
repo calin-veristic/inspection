@@ -35,7 +35,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   <div class="rp">
     <!-- PAGE 1 -->
     <section class="rp-page">
-      <div class="rp-band"><div class="rp-brand"><img src="assets/logo.svg" alt=""><div><b>${esc(CONFIG.companyName)}</b><small>${esc(CONFIG.companyTagline)}</small></div></div>
+      <div class="rp-band"><div><img class="rp-logo" src="assets/logo-full.png" alt="${esc(CONFIG.companyName)}"><div class="rp-band-tag">${esc(CONFIG.companyTagline)}</div></div>
         <div class="rp-id">Inspection ID <b class="mono">${esc(ins.id)}</b><br>Page 1</div></div>
       <div class="rp-eyebrow">${esc(CONFIG.standard)} · ${esc(ins.type)} Inspection</div>
       <h1>Mast &amp; Substructure Inspection Report</h1>
@@ -126,7 +126,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     <!-- CERTIFICATE -->
     <section class="rp-cert" id="cert">
       <div class="c-frame"><div class="c-inner">
-        <div class="rp-brand dark"><img src="assets/logo.svg" alt=""><div><b>${esc(CONFIG.companyName)}</b><small>${esc(CONFIG.companyTagline)}</small></div></div>
+        <img class="c-logo" src="assets/logo-full.png" alt="${esc(CONFIG.companyName)}">
         <h1>CERTIFICATE OF INSPECTION</h1>
         <div class="c-sub">${esc(CONFIG.standard)} · ${esc(ins.type)} · Drilling Structure</div>
         <p class="c-stmt">${res.cert

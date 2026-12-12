@@ -29,8 +29,13 @@ const I = {
   wifi: '<path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1"/>',
   mast: '<path d="M9 21l3-18 3 18M10.2 14h3.6M10.8 9h2.4M7 21h10"/>', box: '<rect x="4" y="9" width="16" height="11"/><path d="M4 14.5h16M9 9v11M15 9v11"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  award: '<circle cx="12" cy="9" r="5.5"/><path d="M8.5 13.5L7 21l5-2.5 5 2.5-1.5-7.5"/>',
+  rows: '<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/>',
+  board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="7" rx="1"/>',
+  cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
 };
+const logoImg = (cls = '') => `<img src="assets/logo-white.png" alt="Veristic Manufacturing" class="logo-img on-dark ${cls}"><img src="assets/logo-full.png" alt="Veristic Manufacturing" class="logo-img on-light ${cls}">`;
 const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 
 // ---------- boot ----------
@@ -59,7 +64,7 @@ async function renderLogin(err) {
   const last = await kvGet('user', '');
   app.innerHTML = `<main class="login">
     <form class="login-card ${err ? 'shake' : ''}" id="login" autocomplete="on">
-      <img src="assets/logo.svg" alt="" width="64" height="64">
+      ${logoImg('lg')}
       <h1>${CONFIG.appName}</h1>
       <p class="muted">${CONFIG.standard} inspections · sign in to unlock rig data</p>
       <label class="field"><span>Username</span><input name="user" autocomplete="username" autocapitalize="none" value="${esc(last)}" required></label>
@@ -131,7 +136,7 @@ const go = (h) => { location.hash = h; };
 // ---------- shared chrome ----------
 function topbar(inner = '') {
   return `<header class="topbar">
-    <a class="brand" href="#/"><img src="assets/logo.svg" alt="" width="34" height="34"><span><b>${CONFIG.appName}</b><small>${S.role === 'customer' ? esc(S.displayName) + ' · portal' : CONFIG.standard + ' inspections'}</small></span></a>
+    <a class="brand" href="#/">${logoImg()}<span><b>${CONFIG.appName}</b><small>${S.role === 'customer' ? esc(S.displayName) + ' · portal' : CONFIG.standard + ' inspections'}</small></span></a>
     <div class="top-actions">${inner}
       <a class="btn ghost sm hide-xs" href="#/records">${icon('list')} Records</a>
       <span class="net" id="net"></span>
@@ -700,6 +705,10 @@ document.addEventListener('click', async (e) => {
       break;
     case 'sort': S.recSort = S.recSort?.key === d.key ? { key: d.key, dir: -S.recSort.dir } : { key: d.key, dir: d.key === 'date' ? -1 : 1 }; drawRecords(); break;
     case 'rec-csv': recordsCSV(); break;
+    case 'pview': S.pv.view = d.v; kvSet('portalView', d.v); $$('.views button').forEach((x) => x.classList.toggle('on', x.dataset.v === d.v)); drawPortal(); break;
+    case 'pstatus': S.pv.status = S.pv.status === d.v ? 'all' : d.v; drawPortal(); break;
+    case 'psort': S.pv.sort = S.pv.sort.key === d.v ? { key: d.v, dir: -S.pv.sort.dir } : { key: d.v, dir: d.v === 'last' ? -1 : 1 }; { const sel = $('[data-pv="sort"]'); if (sel) sel.value = d.v; } drawPortal(); break;
+    case 'pv-reset': S.pv = { ...S.pv, status: 'all', series: 'All', year: 'All', q: '' }; renderCustomerHome(); break;
     case 'rig-history': S.recF = { q: `rig ${d.rig} `, contractor: 'All', type: 'All', status: 'Complete', year: 'All' }; go('#/records'); break;
     case 'install': if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; b.hidden = true; } break;
     case 'contractor': S.contractor = d.v; renderNew(); break;
@@ -832,52 +841,157 @@ async function viewPhoto(id, key) {
 }
 
 // ---------- CUSTOMER PORTAL HOME ----------
+const STATUS = {
+  overdue: { label: 'Overdue', tone: 'x' },
+  soon: { label: 'Due in 90 days', tone: 'm' },
+  progress: { label: 'In progress', tone: 'u' },
+  current: { label: 'Current', tone: 'ok' },
+  none: { label: 'No Cat III on file', tone: 'na' },
+};
+const RES_LABEL = { ok: 'Fit', m: 'Conditions', x: 'Not fit' };
+
+function seriesOf(rig) {
+  const sn = String(rig.mastSerial || rig.subSerial || '').replace(/\s*[‐-―-]\s*/g, '-').trim();
+  if (!sn) return 'Not recorded';
+  for (const [re, label] of CONFIG.seriesRules) if (re.test(sn)) return label;
+  return 'Other';
+}
+
 function rigStatus() {
   const now = Date.now();
   return S.rigs.map((rig) => {
     const insps = S.past.filter((p) => p.rigId === rig.id).sort((a, b) => (a.date < b.date ? 1 : -1));
-    const last = insps[0] ? pastInspection(insps[0].id) : null;
-    const lastCat = insps.find((p) => /cat/i.test(p.type || ''));
+    const complete = insps.filter((p) => p.status === 'Complete');
+    const lastC = complete[0] ? pastInspection(complete[0].id) : null;
+    const progress = insps[0] && insps[0].status === 'In Progress' ? insps[0] : null;
+    const lastCat = complete.find((p) => /cat/i.test(p.type || ''));
     const due = lastCat ? nextDue(lastCat.date) : null;
-    const res = last ? result(last, stats(last, S.checklist)) : null;
-    return { rig, last, count: insps.length, due, days: due ? Math.round((new Date(due) - now) / 864e5) : null, res };
-  }).sort((a, b) => (a.days ?? 1e9) - (b.days ?? 1e9));
+    const days = due ? Math.round((new Date(due) - now) / 864e5) : null;
+    const res = lastC ? result(lastC, stats(lastC, S.checklist)) : null;
+    const status = progress ? 'progress' : days == null ? 'none' : days < 0 ? 'overdue' : days <= 90 ? 'soon' : 'current';
+    return { rig, series: seriesOf(rig), insps, complete, lastC, progress, due, days, res, status };
+  });
 }
 
-function renderCustomerHome() {
+function portalRows() {
+  const f = S.pv; const q = f.q.trim().toLowerCase();
+  let rows = S.rigRows.filter((r) => (f.series === 'All' || r.series === f.series)
+    && (!q || ` rig ${r.rig.name} ${r.rig.mastSerial} ${r.rig.subSerial} `.toLowerCase().includes(q)));
+  if (f.year !== 'All') {
+    rows = rows.filter((r) => r.insps.some((p) => p.date.startsWith(f.year)))
+      .map((r) => { const c = r.complete.find((p) => p.date.startsWith(f.year)); const li = c ? pastInspection(c.id) : null;
+        return { ...r, lastC: li, res: li ? result(li, stats(li, S.checklist)) : null }; });
+  }
+  const statusCounts = Object.fromEntries(Object.keys(STATUS).map((k) => [k, rows.filter((r) => r.status === k).length]));
+  const total = rows.length;
+  if (f.status !== 'all') rows = rows.filter((r) => r.status === f.status);
+  const { key, dir } = f.sort;
+  const v = (r) => ({ due: r.days ?? 1e9, rig: parseFloat(r.rig.name) || 0, last: r.lastC ? r.lastC.date : '', series: r.series }[key]);
+  rows.sort((a, b) => { const A = v(a), B = v(b); return (A > B ? 1 : A < B ? -1 : 0) * dir || (parseFloat(a.rig.name) - parseFloat(b.rig.name)); });
+  return { rows, statusCounts, total };
+}
+
+const dueLabel = (r) => (r.days == null ? '<span class="muted">—</span>'
+  : r.days < 0 ? `<span class="c-over">${-r.days} days overdue</span>`
+    : r.days <= 90 ? `<span class="c-soon">In ${r.days} days</span>` : `<span>${fmtDate(r.due)}</span>`);
+const resPill = (r) => (r.res ? `<span class="rpill t-${r.res.tone}"><i class="dot ${r.res.tone}"></i>${RES_LABEL[r.res.tone]}</span>` : '<span class="muted sm">—</span>');
+const docBtns = (r, compact) => (r.lastC ? `<a class="dbtn" href="#/past/${r.lastC.id}" title="Inspection report">${icon('doc')}${compact ? '' : '<span>Report</span>'}</a>${r.res && r.res.cert ? `<a class="dbtn" href="#/past/${r.lastC.id}/cert" title="Certificate">${icon('award')}${compact ? '' : '<span>Certificate</span>'}</a>` : ''}` : '<span class="muted sm">No documents yet</span>');
+
+async function renderCustomerHome() {
   S.lastList = '#/';
-  const rows = rigStatus();
-  const overdue = rows.filter((r) => r.days != null && r.days < 0).length;
-  const soon = rows.filter((r) => r.days != null && r.days >= 0 && r.days <= 90).length;
-  const dueTxt = (r) => (r.days == null ? '<span class="muted">No Cat III on file</span>'
-    : r.days < 0 ? `<b class="c-over">${-r.days} days overdue</b>` : r.days <= 90 ? `<b class="c-soon">Due in ${r.days} days</b>` : `Due ${fmtDate(r.due)}`);
+  S.rigRows = rigStatus();
+  S.pv ||= { view: await kvGet('portalView', 'list'), status: 'all', series: 'All', year: 'All', q: '', sort: { key: 'due', dir: 1 } };
+  const series = ['All', ...[...new Set(S.rigRows.map((r) => r.series))].sort()];
+  const years = ['All', ...[...new Set(S.past.map((p) => p.date.slice(0, 4)))].sort().reverse()];
+  const nReports = S.past.filter((p) => p.status === 'Complete').length;
   app.innerHTML = `${topbar()}
   <main class="wrap wide portal">
-    <section class="hero">
-      <div><div class="eyebrow">Customer portal</div>
-        <h1>${esc(S.displayName)}</h1>
-        <p>Inspection reports and certificates for your rigs from ${esc(CONFIG.companyName)}. Open any rig to view or print its latest documents.</p></div>
-      <a class="btn primary xl" href="#/records">${icon('list')} All records</a>
-    </section>
-    <section class="tiles portal-tiles">
-      <div class="tile"><b>${rows.length}</b><small>Rigs</small></div>
-      <div class="tile"><b>${S.past.length}</b><small>Inspections on file</small></div>
-      <div class="tile t-m"><b>${soon}</b><small>Due in 90 days</small></div>
-      <div class="tile t-x"><b>${overdue}</b><small>Overdue</small></div>
-    </section>
-    <div class="row-head"><h2>Your rigs</h2><div class="search slim">${icon('search')}<input id="pq" type="search" placeholder="Find a rig or serial no." autocomplete="off"></div></div>
-    <div class="portal-rigs" id="prigs">${rows.map((r) => `<article class="card prig ${r.days != null && r.days < 0 ? 'over' : r.days != null && r.days <= 90 ? 'soon' : ''}" data-search="${esc(`rig ${r.rig.name} ${r.rig.mastSerial} ${r.rig.subSerial}`.toLowerCase())}">
-        <div class="prig-top"><div class="rig-no"><small>Rig</small>${esc(r.rig.name)}</div>
-          <div class="prig-info"><span class="mono sm">${esc(r.rig.mastSerial || '—')} / ${esc(r.rig.subSerial || '—')}</span>
-            <span class="muted sm">${esc([r.rig.mastType, r.rig.hookLoad ? `${r.rig.hookLoad} kip` : ''].filter(Boolean).join(' · '))}</span></div>
-          ${r.res ? `<span class="chip t-${r.res.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[r.res.tone]}</span>` : ''}</div>
-        <div class="prig-meta"><div><small>Last inspection</small>${r.last ? `${fmtDate(r.last.date)} · ${esc(r.last.type)}` : '—'}</div><div><small>Next Cat III</small>${dueTxt(r)}</div></div>
-        ${r.last ? `<div class="prig-actions"><a class="btn ghost sm" href="#/past/${r.last.id}">${icon('doc')} Report</a>${r.res && r.res.cert ? `<a class="btn ghost sm" href="#/past/${r.last.id}/cert">${icon('check')} Certificate</a>` : ''}${r.count > 1 ? `<button class="btn ghost sm" data-act="rig-history" data-rig="${esc(r.rig.name)}">${r.count} inspections</button>` : ''}</div>` : ''}
-      </article>`).join('')}</div>
-    <p class="muted sm portal-note">Questions about a report? Contact ${esc(CONFIG.companyName)} · ${esc(CONFIG.companyContact)}</p>
+    <header class="p-head">
+      <div class="p-id">${logoImg('p-mark')}
+        <div><div class="eyebrow">Customer portal</div><h1>${esc(S.displayName)}</h1>
+        <span class="muted sm">${S.rigRows.length} rigs · ${nReports} inspection reports · inspected by ${esc(CONFIG.companyName)}</span></div></div>
+      <div class="seg views">${[['list', 'List', 'rows'], ['board', 'Board', 'board'], ['timeline', 'Timeline', 'cal']].map(([k, l, ic]) => `<button class="${S.pv.view === k ? 'on' : ''}" data-act="pview" data-v="${k}">${icon(ic)}<span>${l}</span></button>`).join('')}</div>
+    </header>
+    <div class="p-status" id="pstatus"></div>
+    <div class="p-tools">
+      <div class="search slim">${icon('search')}<input id="pq" type="search" placeholder="Rig number or serial" value="${esc(S.pv.q)}" autocomplete="off"></div>
+      <label class="psel"><span>Series</span><select data-pv="series">${series.map((o) => `<option ${S.pv.series === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
+      <label class="psel"><span>Year inspected</span><select data-pv="year">${years.map((o) => `<option ${S.pv.year === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
+      <label class="psel"><span>Sort</span><select data-pv="sort">${[['due', 'Next due'], ['rig', 'Rig number'], ['last', 'Last inspected'], ['series', 'Series']].map(([k, l]) => `<option value="${k}" ${S.pv.sort.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <button class="link p-reset" data-act="pv-reset">Clear filters</button>
+    </div>
+    <div id="pview"></div>
+    <p class="muted sm portal-note">Need a document that isn't here? Contact ${esc(CONFIG.companyName)} · ${esc(CONFIG.companyContact)}</p>
   </main>`;
   netPill();
-  $('#pq').addEventListener('input', (e) => { const q = e.target.value.trim().toLowerCase(); $$('.prig').forEach((c) => { c.hidden = q && !c.dataset.search.includes(q); }); });
+  $('#pq').addEventListener('input', (e) => { S.pv.q = e.target.value; drawPortal(); });
+  $$('[data-pv]').forEach((x) => x.addEventListener('change', () => {
+    if (x.dataset.pv === 'sort') S.pv.sort = { key: x.value, dir: x.value === 'last' ? -1 : 1 }; else S.pv[x.dataset.pv] = x.value;
+    drawPortal();
+  }));
+  drawPortal();
+}
+
+function drawPortal() {
+  const { rows, statusCounts, total } = portalRows();
+  const f = S.pv;
+  $('#pstatus').innerHTML = [['all', 'All rigs', null, total], ...['overdue', 'soon', 'progress', 'current'].map((k) => [k, STATUS[k].label, STATUS[k].tone, statusCounts[k]])]
+    .map(([k, l, tone, n]) => `<button class="pstat ${f.status === k ? 'on' : ''} ${tone ? `t-${tone}` : ''}" data-act="pstatus" data-v="${k}" ${n === 0 && k !== 'all' ? 'disabled' : ''}>
+      ${tone ? `<i class="dot ${tone}"></i>` : ''}<b>${n}</b><span>${l}</span></button>`).join('');
+  $('.p-reset').hidden = !(f.q || f.series !== 'All' || f.year !== 'All' || f.status !== 'all');
+  const el = $('#pview');
+  if (!rows.length) { el.innerHTML = '<div class="empty">No rigs match these filters.</div>'; return; }
+  if (f.view === 'board') el.innerHTML = boardView(rows);
+  else if (f.view === 'timeline') el.innerHTML = timelineView(rows);
+  else el.innerHTML = listView(rows);
+}
+
+function listView(rows) {
+  const k = S.pv.sort.key; const arrow = (key) => (k === key ? (S.pv.sort.dir > 0 ? ' ↑' : ' ↓') : '');
+  return `<div class="plist">
+    <div class="plist-h"><button data-act="psort" data-v="rig">Rig${arrow('rig')}</button><button data-act="psort" data-v="series">Series${arrow('series')}</button>
+      <button data-act="psort" data-v="last">Last inspection${arrow('last')}</button><span>Result</span><button data-act="psort" data-v="due">Next Cat III${arrow('due')}</button><span class="r">Documents</span></div>
+    ${rows.map((r) => `<div class="prow s-${r.status}">
+      <div class="pr-rig"><b>Rig ${esc(r.rig.name)}</b><small class="mono">${esc(r.rig.mastSerial || '—')}</small></div>
+      <div class="pr-series"><span class="schip">${esc(r.series)}</span></div>
+      <div class="pr-last">${r.lastC ? `${fmtDate(r.lastC.date)}<small>${esc(r.lastC.type)}</small>` : '<span class="muted">—</span>'}${r.progress ? '<span class="tagp">Inspection in progress</span>' : ''}</div>
+      <div class="pr-res">${resPill(r)}</div>
+      <div class="pr-due">${dueLabel(r)}</div>
+      <div class="pr-docs">${docBtns(r, false)}</div>
+    </div>`).join('')}
+  </div>`;
+}
+
+function boardView(rows) {
+  const cols = ['overdue', 'soon', 'progress', 'current', 'none'].filter((k) => rows.some((r) => r.status === k));
+  return `<div class="board">${cols.map((k) => {
+    const items = rows.filter((r) => r.status === k);
+    return `<section class="bcol t-${STATUS[k].tone}"><header><i class="dot ${STATUS[k].tone}"></i><b>${STATUS[k].label}</b><span>${items.length}</span></header>
+      <div class="bcards">${items.map((r) => `<article class="bcard">
+        <div class="bc-top"><b>Rig ${esc(r.rig.name)}</b><span class="schip">${esc(r.series)}</span></div>
+        <div class="bc-line">${k === 'progress' ? `Started ${fmtDate(r.progress.date)}` : r.days == null ? 'No Cat III on file' : `Next Cat III · ${dueLabel(r)}`}</div>
+        <div class="bc-foot">${resPill(r)}<span class="bc-docs">${docBtns(r, true)}</span></div>
+      </article>`).join('')}</div></section>`;
+  }).join('')}</div>`;
+}
+
+function timelineView(rows) {
+  const now = new Date(); const months = [];
+  for (let i = 0; i < 12; i++) { const d = new Date(now.getFullYear(), now.getMonth() + i, 1); months.push({ key: d.toISOString().slice(0, 7), label: d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' }), rigs: [] }); }
+  const overdue = []; const later = []; const none = [];
+  for (const r of rows) {
+    if (r.days == null) { none.push(r); continue; }
+    if (r.days < 0) { overdue.push(r); continue; }
+    const m = months.find((x) => x.key === r.due.slice(0, 7)); if (m) m.rigs.push(r); else later.push(r);
+  }
+  const chip = (r) => `<a class="tchip s-${r.status}" href="${r.lastC ? `#/past/${r.lastC.id}` : '#/'}" title="${esc(r.series)} · due ${fmtDate(r.due)}"><b>Rig ${esc(r.rig.name)}</b><small>${r.due ? fmtDate(r.due).replace(/,? \d{4}$/, '') : ''}</small></a>`;
+  const line = (label, list, cls = '') => `<div class="tl-row ${cls} ${list.length ? '' : 'tl-empty'}"><div class="tl-m">${label}<span>${list.length || ''}</span></div><div class="tl-chips">${list.map(chip).join('') || '<span class="muted sm">—</span>'}</div></div>`;
+  return `<div class="timeline">
+    ${overdue.length ? line('Overdue', overdue, 'over') : ''}
+    ${months.map((m) => line(m.label, m.rigs, m.rigs.length ? '' : '')).join('')}
+    ${later.length ? line('Later', later, 'later') : ''}
+    ${none.length ? line('No Cat III on file', none, 'later') : ''}
+  </div>`;
 }
 
 // ---------- RECORDS: every inspection in the workbook + this device ----------
@@ -914,7 +1028,7 @@ async function renderRecords() {
   const cust = S.role === 'customer';
   const local = cust ? [] : await db.all('inspections');
   S.records = [...local.map((i) => recordRow(i, 'App')), ...S.past.map((p) => recordRow(pastInspection(p.id), 'Workbook'))];
-  S.recF ||= { q: '', contractor: 'All', type: 'All', status: 'Complete', year: 'All' };
+  S.recF ||= { q: '', contractor: 'All', type: 'All', status: cust ? 'All' : 'Complete', year: 'All' };
   S.recSort ||= { key: 'date', dir: -1 };
   const uniq = (k) => ['All', ...[...new Set(S.records.map((r) => r[k]))].filter(Boolean).sort()];
   const years = ['All', ...[...new Set(S.records.map((r) => r.date.slice(0, 4)))].sort().reverse()];
@@ -969,8 +1083,8 @@ function drawRecords() {
       <td class="nowrap">${esc(r.type)}</td>
       <td class="num hide-sm">${r.findings}${r.open ? ` <span class="open">· ${r.open} open</span>` : ''}</td>
       <td class="num hide-sm">${r.actions || '–'}</td>
-      <td>${resChip(r)}</td>
-      <td class="docs"><a class="btn ghost sm" href="${r.href}">${icon('doc')}<span class="hide-xs">Report</span></a>${r.result && r.result.cert ? `<a class="btn ghost sm" href="${r.href}/cert">${icon('check')}<span class="hide-xs">Certificate</span></a>` : ''}</td></tr>`
+      <td>${r.status !== 'Complete' ? '' : resChip(r)}</td>
+      <td class="docs">${r.status !== 'Complete' ? '<span class="tagp">Inspection in progress</span>' : `<a class="dbtn" href="${r.href}">${icon('doc')}<span class="hide-xs">Report</span></a>${r.result && r.result.cert ? `<a class="dbtn" href="${r.href}/cert">${icon('award')}<span class="hide-xs">Certificate</span></a>` : ''}`}</td></tr>`
     : `<tr data-href="${r.href}" tabindex="0">
       <td class="nowrap">${fmtDate(r.date)}</td>
       <td><b>Rig ${esc(r.rig)}</b></td>

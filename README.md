@@ -42,7 +42,7 @@ There are two kinds of login:
 | Role | What they get |
 |---|---|
 | **admin** | The full field app: new inspections, every rig, every record |
-| **customer** | A read-only **customer portal**: only *their* rigs and completed inspections, next due dates, and report/certificate printing. They can't start inspections or see any other contractor |
+| **customer** | A read-only **customer portal**: only *their* rigs and inspections, shown as a **List**, a **Board** (kanban by status) or a **Timeline** (what's due each month). Filter by status (overdue, due in 90 days, in progress, current), rig series and year; print reports and certificates. They can't start inspections or see any other contractor |
 
 GitHub Pages only serves files, with no server to check a password, so the protection comes from
 encryption rather than from the login screen:
@@ -98,8 +98,9 @@ signs that login out on every device the next time it's online.
 | What | Where |
 |---|---|
 | Company name, tagline, contact line, inspection interval | `js/config.js` |
-| Logo (app icon, report, certificate) | replace `assets/logo.svg`, then re-export `icons/*.png` |
-| Colours | the `:root` block at the top of `css/app.css` |
+| Logo | `assets/logo-full.png` (light backgrounds, report, certificate), `assets/logo-white.png` (white-text version for dark screens), `assets/favicon.png` and `icons/*.png` (app icons, made from the logo) |
+| Colours | the `:root` block at the top of `css/app.css` (Veristic orange `#F78322` + purple `#4A3494`) |
+| Rig series (B, C, D, DMAX, H…) | `seriesRules` in `js/config.js`, matched against the mast serial number |
 | Rigs, checklist, damage types, history, records | `data/u/*.enc`. Rebuild from the workbook (below) |
 | Logins | `tools/users.json` (never uploaded), then rebuild |
 

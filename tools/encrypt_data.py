@@ -8,7 +8,7 @@ users.json lists the logins (keep it OUT of git — see users.example.json):
     "displayName": "Cactus Drilling"}]
 
 - admin     → full field app, every rig and record.
-- customer  → read-only portal with ONLY that contractor's rigs and completed inspections.
+- customer  → read-only portal with ONLY that contractor's rigs and inspections (complete + in progress).
 
 Each login's file is named from a hash of the username and encrypted with a key made from
 username + password, so one customer cannot read another customer's file.
@@ -38,7 +38,7 @@ def payload_for(user, full):
     c = user['contractor']
     rigs = [r for r in full['rigs'] if r['contractor'] == c]
     ids = {r['id'] for r in rigs}
-    past = [p for p in full['past'] if p['rig']['contractor'] == c and p['status'] == 'Complete']
+    past = [p for p in full['past'] if p['rig']['contractor'] == c and p['status'] in ('Complete', 'In Progress')]
     return {'role': 'customer', 'contractor': c, 'displayName': user.get('displayName', c),
             'checklist': full['checklist'], 'rigs': rigs, 'past': past,
             'history': {k: v for k, v in full['history'].items() if k in ids}, 'damage': full['damage']}

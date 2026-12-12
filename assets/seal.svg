@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <circle cx="64" cy="64" r="60" fill="none" stroke="#12294A" stroke-width="3"/>
-  <circle cx="64" cy="64" r="52" fill="none" stroke="#B4410E" stroke-width="1.5"/>
-  <circle cx="64" cy="64" r="34" fill="#12294A"/>
+  <circle cx="64" cy="64" r="60" fill="none" stroke="#4A3494" stroke-width="3"/>
+  <circle cx="64" cy="64" r="52" fill="none" stroke="#F78322" stroke-width="1.5"/>
+  <circle cx="64" cy="64" r="34" fill="#4A3494"/>
   <defs><path id="a" d="M 64 64 m -43 0 a 43 43 0 1 1 86 0 a 43 43 0 1 1 -86 0"/></defs>
-  <text font-family="Arial Narrow, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2.2" fill="#12294A"><textPath href="#a">INSPECTED · API RP 4G · CATEGORY III ·</textPath></text>
+  <text font-family="Arial Narrow, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="2.2" fill="#4A3494"><textPath href="#a">INSPECTED · API RP 4G · CATEGORY III ·</textPath></text>
   <text x="64" y="61" text-anchor="middle" font-family="Georgia, serif" font-size="20" font-weight="700" fill="#fff">CAT</text>
-  <text x="64" y="82" text-anchor="middle" font-family="Georgia, serif" font-size="20" font-weight="700" fill="#fff">III</text>
+  <text x="64" y="82" text-anchor="middle" font-family="Georgia, serif" font-size="20" font-weight="700" fill="#F78322">III</text>
 </svg>
