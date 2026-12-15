@@ -1,6 +1,6 @@
 // Service worker: caches the whole app on first visit so it runs with no signal.
 // Bump VERSION whenever you change any file, so devices pick up the update.
-const VERSION = 'rigcheck-v10';
+const VERSION = 'rigcheck-v11';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/config.js', 'js/db.js', 'js/model.js', 'js/io.js', 'js/report.js', 'js/crypto.js',

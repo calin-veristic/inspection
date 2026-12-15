@@ -25,6 +25,13 @@ const LIVE_SHEET_ID = '1RdRmMiPTGofSPJvb6s0P_3d5ym4bynmZ6f27M6Rc8n0'; // "API RP
 const TABLES = ['Inspections', 'Mast Inspection', 'Substructure Inspection', 'Findings', 'Rigs'];
 const PHOTO_DIRS = ['Findings_Images', 'Mast Inspection_Images', 'Substructure Inspection_Images'];
 const PROPS = PropertiesService.getScriptProperties();
+// AppSheet's real photo folders (in Charles's Drive, shared with the script owner). Read in both modes;
+// written only in LIVE mode. Override with the APPSHEET_FOLDERS script property if they ever move.
+const APPSHEET_FOLDERS_DEFAULT = {
+  'Findings_Images': '1sTMewo61WcgiPozNhggJwOQkBG1Bewuv',
+  'Mast Inspection_Images': '1B3Bj0x8AOJCZoqUBHfLvGxRL-36n6a8c',
+  'Substructure Inspection_Images': '1XnLVg_5964O1EGOs8eLivL5Uv3-VNZ2h',
+};
 
 function cfg_() {
   return {
@@ -34,6 +41,7 @@ function cfg_() {
     photoFolder: PROPS.getProperty('PHOTO_FOLDER_ID') || '',
     readFolder: PROPS.getProperty('APPSHEET_FOLDER_ID') || '',
     tokens: JSON.parse(PROPS.getProperty('CUSTOMER_TOKENS') || '{}'),
+    folders: JSON.parse(PROPS.getProperty('APPSHEET_FOLDERS') || 'null') || APPSHEET_FOLDERS_DEFAULT,
   };
 }
 
@@ -85,8 +93,10 @@ function withLock_(fn) {
 
 function ping_(ss, c) {
   const name = (id) => { try { return id ? DriveApp.getFolderById(id).getName() : ''; } catch (e) { return '(no access: ' + id + ')'; } };
+  const af = Object.keys(c.folders).map((k) => k + ': ' + (name(c.folders[k]) || '?')).join(', ');
   return { ok: true, sheet: ss.getName(), mode: c.mode, tabs: ss.getSheets().map((s) => s.getName()),
-    photoFolder: name(c.photoFolder) || '(not set — run setup())', readFolder: name(c.readFolder) };
+    photoFolder: c.mode === 'LIVE' ? 'AppSheet folders (' + af + ')' : (name(c.photoFolder) || '(not set — run setup())') + ' (test)',
+    readFolder: af };
 }
 
 // ---------- rows ----------
@@ -165,9 +175,10 @@ function subFolder_(rootId, dir, create) {
 }
 
 function putPhoto_(c, path, data) {
-  if (!c.photoFolder) throw new Error('PHOTO_FOLDER_ID not set — run setup()');
   const p = splitPath_(path);
-  const folder = subFolder_(c.photoFolder, p.dir, true);
+  let folder;
+  if (c.mode === 'LIVE' && c.folders[p.dir]) folder = DriveApp.getFolderById(c.folders[p.dir]);   // the real AppSheet folder
+  else { if (!c.photoFolder) throw new Error('PHOTO_FOLDER_ID not set — run setup()'); folder = subFolder_(c.photoFolder, p.dir, true); }
   const old = folder.getFilesByName(p.name); while (old.hasNext()) old.next().setTrashed(true);
   folder.createFile(Utilities.newBlob(Utilities.base64Decode(data), 'image/jpeg', p.name));
   return { ok: true, path: path };
@@ -176,6 +187,10 @@ function putPhoto_(c, path, data) {
 function getPhoto_(ss, c, path, contractor) {
   const p = splitPath_(path);
   if (contractor && !pathBelongsTo_(ss, path, contractor)) throw new Error('Not your photo');
+  if (c.folders[p.dir]) {
+    try { const files = DriveApp.getFolderById(c.folders[p.dir]).getFilesByName(p.name);
+      if (files.hasNext()) { const b = files.next().getBlob(); return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) }; } } catch (e) { /* not shared */ }
+  }
   const roots = [c.photoFolder, c.readFolder].filter(String);
   for (let i = 0; i < roots.length; i++) {
     try {
@@ -282,6 +297,38 @@ function setup() {
   Logger.log('API_KEY (paste into RigCheck → Settings): ' + PROPS.getProperty('API_KEY'));
   Logger.log('Photo folder: ' + DriveApp.getFolderById(folderId).getUrl());
   Logger.log('Next: Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → copy the /exec URL into RigCheck → Settings.');
+}
+
+// ---------- going live (run from the editor of the script attached to the LIVE sheet) ----------
+/**
+ * Sets this script up for the live AppSheet sheet: MODE=LIVE, locks it to this sheet's ID, new access key,
+ * AppSheet photo folders for writing, and a "RigCheck (live)" folder next to the sheet for shared inspections.
+ */
+function setupLive() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss.getName().toUpperCase().indexOf('TEST') >= 0) throw new Error('This looks like the TEST sheet. Open the live sheet and run setupLive() there.');
+  if (ss.getId() !== LIVE_SHEET_ID) Logger.log('Note: this sheet is not "API RP 4G 02" (' + LIVE_SHEET_ID + '). Continuing because you ran setupLive() on it.');
+  PROPS.setProperty('MODE', 'LIVE');
+  PROPS.setProperty('ALLOWED_SHEET_ID', ss.getId());
+  if (!PROPS.getProperty('API_KEY')) PROPS.setProperty('API_KEY', Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8));
+  if (!PROPS.getProperty('CUSTOMER_TOKENS')) PROPS.setProperty('CUSTOMER_TOKENS', '{}');
+  PROPS.setProperty('APPSHEET_FOLDERS', JSON.stringify(APPSHEET_FOLDERS_DEFAULT));
+  Object.keys(APPSHEET_FOLDERS_DEFAULT).forEach((k) => { const f = DriveApp.getFolderById(APPSHEET_FOLDERS_DEFAULT[k]); Logger.log('Photos for ' + k + ' -> ' + f.getName() + ' ' + f.getUrl()); });
+  if (!PROPS.getProperty('PHOTO_FOLDER_ID')) {
+    const parents = DriveApp.getFileById(ss.getId()).getParents();
+    const parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+    PROPS.setProperty('PHOTO_FOLDER_ID', parent.createFolder('RigCheck (live)').getId());
+  }
+  Logger.log('MODE: LIVE, locked to sheet: ' + ss.getName());
+  Logger.log('API_KEY (paste into RigCheck → Settings → LIVE): ' + PROPS.getProperty('API_KEY'));
+  Logger.log('Next: Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → copy the /exec URL into RigCheck → Settings → LIVE.');
+}
+
+/** Adds "Series" and "Modifier" as the last two columns of the Rigs tab if they aren't there. Then regenerate the Rigs table in AppSheet. */
+function addSeriesColumns() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Rigs');
+  const h = headerMap_(sh); let col = h.width;
+  ['Series', 'Modifier'].forEach((n) => { if (!(n in h.map)) { col++; sh.getRange(1, col).setValue(n); Logger.log('Added column ' + n); } else Logger.log(n + ' already there'); });
 }
 
 /** Optional: give a customer login read-only access to its own photos. Run e.g. addCustomerToken('Cactus Drilling'). */

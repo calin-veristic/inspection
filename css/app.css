@@ -807,3 +807,40 @@ body.lefty .carry-btns { flex-direction: row-reverse; }
 .rp-due.nc { background: #F3F4F7; color: #3A4352; }
 .rp-due.nc b { color: #A11D1D; }
 h2 small.muted { font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; margin-left: 6px; }
+
+/* ================= v11 ================= */
+/* report sign-off: larger signature, stamp overlapping and a little transparent */
+.rp-sigline { height: 84px; position: relative; overflow: visible; }
+.rp-sigline .sig { max-height: 82px; max-width: 72%; opacity: 1; position: relative; z-index: 1; transform-origin: left bottom; }
+.rp-sigline .stamp { position: absolute; height: 118px; width: auto; opacity: .82; mix-blend-mode: multiply; z-index: 2; right: auto; }
+.c-sigs .rp-sigline .stamp, .c-sigs .rt .rp-sigline .stamp { height: 122px; right: auto; }
+.c-sigs .rp-sigline { height: 90px; }
+/* location + map share one column */
+.rp-kv .loc b { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.rp-kv .coords { font-weight: 400; color: #4A5565; font-size: 10.5px; letter-spacing: .2px; font-variant-numeric: tabular-nums; }
+.rp-kv .map-spacer, .rp-kv .map-cell { border-bottom: 0 !important; padding: 6px 0 0 !important; display: block !important; }
+.rp-kv .map-cell .rp-map { width: 100%; margin: 0; }
+@media print { .rp { zoom: 1 !important; } }
+/* sign-off card */
+.signer { display: flex; flex-direction: column; gap: 10px; }
+.signer .sigpad { position: relative; }
+.signer .stamp-ov { position: absolute; right: 10px; bottom: 6px; height: 80%; opacity: .5; pointer-events: none; }
+.sg-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.chk { display: flex; align-items: center; gap: 10px; font-weight: 600; min-height: 44px; }
+.chk input { width: 22px; height: 22px; accent-color: var(--accent); }
+.sig-show { height: 110px; }
+.sig-show .sig { max-height: 96px; }
+.sig-show .stamp { height: 100px; opacity: .82; right: 18%; transform: rotate(-8deg); }
+.sec-off-btn { margin-top: 10px; color: var(--muted); }
+.tag.live, .seg button.live.on { background: #C62828; color: #fff; border-color: #C62828; }
+fieldset.conn { border: 1.5px solid var(--line2); border-radius: 12px; padding: 4px 12px 10px; margin: 10px 0; opacity: .7; }
+fieldset.conn.cur { opacity: 1; border-color: var(--accent); }
+fieldset.conn legend { font-weight: 700; font-size: 13px; padding: 0 6px; }
+.sigpad .sig-hint, .sigpad .stamp-ov { pointer-events: none; }
+/* v11 fixes */
+.rp-sigline img.stamp { max-height: none; }
+.rp-sig3 { align-items: start; } .rp-sig3 .rp-due { align-self: end; }
+.c-logo { height: 74px; width: auto; display: block; }
+.rp-logo, .c-logo { max-width: 260px; }
+.rp-sig3 .rp-sigline { height: 92px; }
+.rp-sig3 .rp-sigline .stamp { height: 100px; }

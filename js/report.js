@@ -15,7 +15,14 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const rv = ins.review || null;
   const cert = certIssued(ins, res);
   const repaired = (k) => ins.repairs && ins.repairs[k];
-  const sigBlock = (label, name, sig, stamp, sub) => `<div><small>${label}</small><div class="rp-sigline">${stamp ? `<img class="stamp" src="${stamp}" alt="PE stamp">` : ''}${sig ? `<img class="sig" src="${sig}" alt="Signature">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
+  // Signature first, PE stamp overlapping it, each nudged a little (stable per inspection) so it looks hand-applied.
+  const seed = (str) => { let h = 2166136261; for (const ch of str) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return () => ((h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0) / 4294967296); };
+  const sigBlock = (label, name, sig, stamp, sub, key = label) => {
+    const rnd = seed(`${ins.id}:${key}`);
+    const sr = (rnd() * 6 - 3).toFixed(1); const sx = Math.round(rnd() * 14); const sy = Math.round(rnd() * 6 - 3);
+    const tr = (rnd() * 24 - 12).toFixed(1); const tx = Math.round(38 + rnd() * 22); const ty = Math.round(-10 + rnd() * 14);
+    return `<div><small>${label}</small><div class="rp-sigline">${sig ? `<img class="sig" style="transform:translate(${sx}px,${sy}px) rotate(${sr}deg)" src="${sig}" alt="Signature">` : ''}${stamp ? `<img class="stamp" style="left:${tx}%;bottom:${ty}px;transform:rotate(${tr}deg)" src="${stamp}" alt="PE stamp">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
+  };
   const insName = esc(ins.inspector || '[Inspector name]') + (ins.inspectorLicense ? ', P.E.' : '');
   const rvName = rv ? `${esc(rv.name)}${rv.license ? ', P.E.' : ''}` : '[Engineer name], P.E.';
   const mapBlock = ins.gps ? osmMap(ins.gps.lat, ins.gps.lng) : '';
@@ -34,6 +41,8 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const head = (n) => `<div class="rp-run"><span><b>${esc(CONFIG.companyName)}</b> · ${esc(r.contractor)} Rig ${esc(r.name)} · ${esc(ins.type)} · ${fmtDate(ins.date)}</span><span>Page ${n}</span></div>`;
   const foot = `<div class="rp-foot"><span>${esc(CONFIG.companyContact)}</span><span>This report is valid only in its entirety.</span></div>`;
 
+  const safe = (x) => String(x || '').replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  document.title = [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, cert ? `COI ${certNo}` : ''].filter(Boolean).join(' - ');
   app.innerHTML = `
   <div class="rp-toolbar no-print">
     <a class="btn ghost" href="${back}">← Back</a>
@@ -72,9 +81,9 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
         <div><span>Nameplates (mast / sub)</span><b>${yn(ins.conditions.mastNameplate)} / ${yn(ins.conditions.subNameplate)}</b></div>
         <div><span>Component nos. (mast / sub)</span><b>${yn(ins.conditions.mastCompNums)} / ${yn(ins.conditions.subCompNums)}</b></div>
         <div><span>Drawings used (mast / sub)</span><b>${yn(ins.conditions.mastDrawings)} / ${yn(ins.conditions.subDrawings)}</b></div>
-        <div><span>Location</span><b>${ins.gps ? `<span class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</span>${ins.place?.county ? ` · ${esc(ins.place.county)}${ins.place.state ? `, ${esc(ins.place.state)}` : ''}` : ''}` : '—'}</b></div>
+        <div class="loc"><span>Location</span><b>${ins.gps ? `${ins.place?.county ? `${esc(ins.place.county)}${ins.place.state ? `, ${esc(ins.place.state)}` : ''}` : ''}<small class="coords">${ins.gps.lat.toFixed(5)}°, ${ins.gps.lng.toFixed(5)}°</small>` : '—'}</b></div>
+        ${mapBlock ? `<div class="map-spacer"></div><div class="map-cell">${mapBlock}</div>` : ''}
       </div>
-      ${mapBlock}
 
       <div class="rp-result">
         <div class="rp-res t-${res.tone}"><small>3 · Overall result</small><b>${res.title}</b><p>${esc(res.sub)}</p>
@@ -152,15 +161,16 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
           <div><small>Date of inspection</small><b>${fmtDate(ins.date)}</b></div><div class="hi"><small>Next Cat. III due</small><b>${fmtDate(due)}</b>${dd.cat4 ? `<small style="margin-top:4px">Next Cat. IV due</small><b>${fmtDate(dd.cat4)}</b>` : ''}</div>
         </div>
         <div class="c-sigs">
-          ${sigBlock('', insName, ins.signature, ins.inspectorStamp, 'Inspector')}
+          ${sigBlock('', insName, ins.signature, ins.inspectorStamp, 'Inspector', 'cert-ins')}
           ${sealSVG(ins.type, ins.date.slice(0, 4))}
-          <div class="rt">${sigBlock('', rvName, rv?.signature, rv?.stamp, 'Engineer of record').slice(5)}
+          <div class="rt">${sigBlock('', rvName, rv?.signature, rv?.stamp, 'Engineer of record', 'cert-rv').slice(5)}
         </div>
         <div class="c-foot"><span>Certificate No. <b class="mono">${esc(certNo)}</b></span><span>Valid only with inspection report ${esc(ins.id)} and while the structure remains unmodified.</span></div>
       </div></div>
     </section>
   </div>`;
 
+  fitReport();
   if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; });
   else document.getElementById('cert').remove();
   if (certOnly) {
@@ -212,12 +222,25 @@ function osmMap(lat, lng) {
   const z = 8; const n = 2 ** z;
   const x = ((lng + 180) / 360) * n;
   const y = ((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n;
-  const W = 440; const H = 170; const px = x * 256; const py = y * 256;
+  const W = 340; const H = 150; const px = x * 256; const py = y * 256;
   const x0 = Math.floor((px - W / 2) / 256); const y0 = Math.floor((py - H / 2) / 256);
   const x1 = Math.floor((px + W / 2) / 256); const y1 = Math.floor((py + H / 2) / 256);
   let tiles = '';
   for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) {
     tiles += `<img src="https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png" style="left:${tx * 256 - (px - W / 2)}px;top:${ty * 256 - (py - H / 2)}px" alt="" crossorigin="anonymous" onerror="this.closest('.rp-map').classList.add('off')">`;
   }
-  return `<div class="rp-map" style="width:${W}px;height:${H}px">${tiles}<i class="pin"></i><span class="attr">© OpenStreetMap contributors</span></div>`;
+  return `<div class="rp-map" style="height:${H}px">${tiles}<i class="pin"></i><span class="attr">© OpenStreetMap contributors</span></div>`;
+}
+
+// Phones: scale the letter-size pages down to the screen width (pinch-zoom still works for detail).
+function fitReport() {
+  const rp = document.querySelector('.rp'); if (!rp) return;
+  const page = rp.querySelector('.rp-page'); if (!page) return;
+  const fit = () => {
+    rp.style.zoom = ''; const w = page.offsetWidth + 24;
+    const z = Math.min(1, window.innerWidth / w);
+    rp.style.zoom = z < 1 ? String(z) : '';
+  };
+  fit();
+  if (!window.__rcFit) { window.__rcFit = true; window.addEventListener('resize', () => fitReport()); }
 }

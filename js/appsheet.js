@@ -7,11 +7,20 @@ import { RATING_INFO, uid } from './model.js';
 let fromBundle = null;               // connection details shipped inside the encrypted login file, if any
 export function setBundleConfig(c) { fromBundle = c || null; }
 
-export async function getConfig() {
-  const local = await kvGet('appsheet', null);
-  return { url: '', key: '', mode: 'TEST', photoToken: '', inspectorEmail: '', ...(fromBundle || {}), ...(local || {}) };
+// Two connections are kept: TEST (script on the TEST copy) and LIVE (script on the live AppSheet sheet).
+// `mode` says which one every call uses. Older single-connection settings count as TEST.
+export async function getRaw() {
+  const r = (await kvGet('appsheet', null)) || {};
+  if (!r.test && (r.url || r.key)) { r.test = { url: r.url || '', key: r.key || '' }; delete r.url; delete r.key; }
+  return { mode: 'TEST', test: { url: '', key: '' }, live: { url: '', key: '' }, inspectorEmail: '', photoToken: '', ...r };
 }
-export async function saveConfig(c) { await kvSet('appsheet', c); }
+export async function getConfig() {
+  const r = await getRaw(); const b = fromBundle || {};
+  const conn = r.mode === 'LIVE' ? r.live : r.test;
+  return { mode: r.mode, url: conn.url || (r.mode === 'TEST' ? b.url || '' : b.liveUrl || ''), key: conn.key || (r.mode === 'TEST' ? b.key || '' : b.liveKey || ''),
+    photoToken: r.photoToken || b.photoToken || '', inspectorEmail: r.inspectorEmail || '' };
+}
+export async function saveRaw(r) { await kvSet('appsheet', r); }
 export async function isConnected() { const c = await getConfig(); return !!(c.url && (c.key || c.photoToken)); }
 
 async function call(action, body = {}, { photoOnly = false } = {}) {
@@ -124,9 +133,11 @@ const blobToB64 = (b) => new Promise((res) => { const f = new FileReader(); f.on
 /** Send one inspection. Photos first (one call each, so no request gets too big), then the rows. */
 export async function sendInspection(ins, checklist, onProgress = () => {}) {
   const c = await getConfig();
-  if (c.mode !== 'TEST') throw new Error('Live sending is locked. Use the TEST sheet.');
+  const p = await ping();
+  if (p.mode !== c.mode) throw new Error(`The script answered as ${p.mode}, but the app is set to ${c.mode}. Check the URL in Settings.`);
   buildRows(ins, checklist);
-  if (!ins.appsheet.idsChecked) {
+  const chk = `idsChecked_${c.mode}`;
+  if (!ins.appsheet[chk]) {
     // Make sure none of our IDs is already used by an AppSheet row before the first send.
     onProgress('Checking IDs…');
     for (let round = 0; round < 5; round++) {
@@ -138,7 +149,7 @@ export async function sendInspection(ins, checklist, onProgress = () => {}) {
       if (taken[ins.appsheet.subRowId]) ins.appsheet.subRowId = uid();
       ins.findings.forEach((f) => { if (taken[f.asId || f.id]) f.asId = uid(); });
     }
-    ins.appsheet.idsChecked = true;
+    ins.appsheet[chk] = true;
   }
   const { tables, photos } = buildRows(ins, checklist, { inspectorEmail: c.inspectorEmail });
   let i = 0;
@@ -151,6 +162,7 @@ export async function sendInspection(ins, checklist, onProgress = () => {}) {
   onProgress('Writing rows…');
   const res = await call('push', { tables });
   ins.appsheet.sentAt = Date.now(); ins.appsheet.sheet = res.sheet; ins.appsheet.mode = c.mode;
+  ins.appsheet.sent = { ...(ins.appsheet.sent || {}), [c.mode]: { at: Date.now(), sheet: res.sheet } };
   return { ...res, photos: photos.length };
 }
 

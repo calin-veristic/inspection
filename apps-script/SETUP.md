@@ -59,9 +59,34 @@ each device keeps a copy for offline use (Settings shows the cache).
 login in `tools/users.json`: `"appsheet": {"url": "<…/exec>", "photoToken": "<token>"}` and rebuild
 the data files. That token can only load photos referenced by that customer's own rows.
 
-## Going live later (not yet)
+## Going live
 
-Only after the TEST sheet has been checked: copy the script to the live sheet, set script properties
-`MODE = LIVE` and `ALLOWED_SHEET_ID = <live sheet id>`, add the Series/Modifier columns and regenerate
-the AppSheet schema, then unlock Live in the app (a code change in `js/appsheet.js` and Settings).
-Do this together — it's deliberately not a single switch.
+Do this once testing on the TEST sheet looks right. The live script is a second copy of the same `Code.gs`,
+attached to the live sheet. The TEST script keeps working, so you can switch back at any time.
+
+1. **Back up first.** Open **API RP 4G 02** (the live sheet), go to **File → Version history → Name current version**
+   and call it "Before RigCheck".
+2. **Add the script.** On the live sheet go to **Extensions → Apps Script**. Paste `Code.gs` and `appsscript.json`
+   exactly as for TEST (show the manifest under ⚙ Project Settings).
+3. **Run `setupLive`.** This is not `setup`. Allow the permissions when Google asks. The log shows:
+   - MODE: LIVE, locked to this sheet;
+   - the three AppSheet photo folders it will write to (`Findings_Images`, `Mast Inspection_Images`,
+     `Substructure Inspection_Images` in Charles's Drive);
+   - the **API_KEY**.
+4. **Series and Modifier columns** (optional, but needed for rig types in AppSheet):
+   - run `addSeriesColumns`, which adds them as the last two columns of Rigs;
+   - in the AppSheet editor go to **Data → Rigs → Regenerate schema**, and make sure the two new columns are **not Required**.
+5. **Deploy.** Go to **Deploy → New deployment → Web app**, set **Execute as: Me** and **Who has access: Anyone**, then copy the `/exec` URL.
+6. **Set up the app.** In RigCheck go to **Settings → AppSheet link** and paste the URL and key into the **LIVE**
+   boxes. Choose **LIVE** under "Send to", then tap **Save & test LIVE**. It should say *Connected … LIVE mode*.
+7. **First live send:** pick one finished inspection and send it. Then open it in the AppSheet app: rows, findings and
+   photos should all show up.
+
+How it behaves in LIVE:
+- **Photos** go straight into AppSheet's own folders, named the way AppSheet names them.
+- **Shared inspections** (engineer check) live in a new "RigCheck (live)" folder next to the sheet.
+- **Safety locks:**
+  - the live script only runs against the sheet it was set up on;
+  - the TEST script refuses the live sheet;
+  - the app asks for confirmation before every live send.
+- **Re-sending** an inspection replaces its own rows. It never touches rows AppSheet created.

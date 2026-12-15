@@ -8,7 +8,7 @@ import {
 import { savePhoto, saveBlob, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
 import { SERIES, MODIFIERS, ROCKET, defaultSeries, seriesOf as rigSeries, seriesLabel } from './presets.js';
 import { openMarkup, renderMarked } from './markup.js';
-import { setBundleConfig, getConfig, saveConfig, ping, sendInspection, cacheStats, clearCache, canShare, shareInspection, listShared, fetchShared, placeFromLink, countyFor } from './appsheet.js';
+import { setBundleConfig, getConfig, getRaw, saveRaw, ping, sendInspection, cacheStats, clearCache, canShare, shareInspection, listShared, fetchShared, placeFromLink, countyFor } from './appsheet.js';
 import { initFinding, openFinding } from './finding.js';
 import { renderReport } from './report.js';
 import { unlockSaved, unlock, signOut } from './crypto.js';
@@ -39,7 +39,7 @@ const I = {
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="7" rx="1"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-  gear: '<path d="M10.3 3h3.4l.5 2.4 1.7.9 2.3-.9 1.7 2.9-1.8 1.6v2l1.8 1.6-1.7 2.9-2.3-.9-1.7.9-.5 2.6h-3.4l-.5-2.6-1.7-.9-2.3.9-1.7-2.9L5.6 13v-2L3.8 9.3l1.7-2.9 2.3.9 1.7-.9z"/><circle cx="12" cy="12" r="2.8"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/>',
   pen: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>', send: '<path d="M4 12l16-8-6 16-2-6z"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
 };
@@ -70,6 +70,7 @@ async function start(data) {
     checklist: data.checklist, rigs: [...data.rigs, ...userRigs], history: data.history, damage: data.damage, past: data.past, pastCache: {} });
   setBundleConfig(data.appsheet);
   S.profile = await kvGet('profile', {});
+  S.asMode = (await getRaw()).mode;
   applyHand();
   initFinding({ S, icon, esc, save, toast, buzz, uid, hydrateThumbs, viewPhoto, markupLocation,
     pick: (target, camera) => { photoTarget = target; const inp = camera ? camInput : fileInput; inp.multiple = !camera && !target.endsWith(':loc'); inp.click(); },
@@ -127,6 +128,7 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); defe
 async function route() {
   if (!S.checklist) return renderLogin();
   flushSave();
+  document.title = CONFIG.appName;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   document.body.classList.remove('print-mode');
   if (parts[0] === 'records') return renderRecords();
@@ -160,10 +162,9 @@ function topbar(inner = '') {
     <a class="brand" href="#/">${logoImg()}<span><b>${CONFIG.appName}</b><small>${S.role === 'customer' ? esc(S.displayName) + ' · portal' : CONFIG.standard + ' inspections'}</small></span></a>
     <div class="top-actions">${inner}
       <a class="btn ghost sm hide-xs" href="#/records">${icon('list')} Records</a>
-      ${S.role === 'admin' ? `<a class="iconbtn" href="#/settings" aria-label="Settings" title="Settings">${icon('gear')}</a>` : ''}
       <span class="net" id="net"></span>
       <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
-      <button class="iconbtn" data-act="signout" aria-label="Sign out" title="Sign out">${icon('lock')}</button>
+      <a class="iconbtn" href="#/settings" aria-label="Settings" title="Settings">${icon('gear')}</a>
     </div></header>`;
 }
 function netPill() {
@@ -479,6 +480,7 @@ function renderInspection() {
     <div class="ins-title"><b>Rig ${esc(ins.rig.name)}</b><small>${esc(ins.rig.contractor)} · ${esc(ins.type)} · <span id="saved">Saved</span></small></div>
     <div class="ring" title="${st.done}/${st.total} items rated"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="${r}" class="ring-bg"/><circle cx="24" cy="24" r="${r}" class="ring-fg" style="stroke-dasharray:${c};stroke-dashoffset:${c * (1 - st.pct / 100)}"/></svg><span>${st.pct}%</span></div>
     <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
+    <a class="iconbtn" href="#/settings" aria-label="Settings" title="Settings">${icon('gear')}</a>
   </header>
   <nav class="tabs">${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
   <main class="wrap ins-main ${S.tab === 'mast' || S.tab === 'sub' ? 'has-dock' : ''}" id="tabbody">${body(st)}</main>
@@ -626,7 +628,8 @@ function sectionCard(part, sec, s) {
       ${icon('chev', 'chev')}
     </button>
     ${open ? `<div class="sec-body">${sec.groups.map((g) => groupHTML(part, g)).join('')}
-      ${s.total - s.done > 0 ? `<button class="btn ok-all" data-act="rest-ok" data-sec="${sec.id}" data-part="${part}">${icon('check')} Mark ${s.total - s.done} remaining OK</button>` : ''}</div>` : ''}
+      ${s.total - s.done > 0 ? `<button class="btn ok-all" data-act="rest-ok" data-sec="${sec.id}" data-part="${part}">${icon('check')} Mark ${s.total - s.done} remaining OK</button>` : ''}
+      <button class="btn ghost sm sec-off-btn" data-act="sec-switch" data-part="${part}" data-no="${esc(sec.no)}">${icon('x')} This rig doesn't have it — switch section off</button></div>` : ''}
   </section>`;
 }
 
@@ -764,52 +767,95 @@ function reviewTab(st) {
     ${ins.status !== 'complete'
     ? `<button class="btn primary xl" data-act="complete">${icon('check')} Finish — ready for check</button>`
     : !ins.review
-      ? `<button class="btn primary xl" data-act="review-sign">${icon('sig')} Check &amp; sign as ${esc(S.profile?.name || 'reviewer')}</button>
+      ? `<button class="btn primary xl" data-act="review-sign">${icon('sig')} Check &amp; sign</button>
          <button class="btn ghost" data-act="reopen">Reopen for edits</button>`
       : `<button class="btn ghost" data-act="reopen">Reopen for edits (removes the check)</button>`}
-    <a class="btn ${ins.status === 'complete' ? 'primary' : 'ghost'}" href="#/i/${ins.id}/report">${icon('doc')} Report &amp; certificate</a>
-    ${S.role === 'admin' ? `<button class="btn ghost" data-act="share-ins">${icon('up')} ${ins.shared?.at ? 'Update shared copy' : 'Share for check'}</button>
-      ${ins.shared?.at ? `<span class="muted sm sent-note">Shared ${new Date(ins.shared.at).toLocaleString()} — other engineers see it on their Home screen.</span>` : ''}
-      <button class="btn ghost" data-act="send-appsheet">${icon('send')} Send to AppSheet <span class="tag">TEST</span></button>
-      ${ins.appsheet?.sentAt ? `<span class="muted sm sent-note">Last sent ${new Date(ins.appsheet.sentAt).toLocaleString()} to “${esc(ins.appsheet.sheet || 'TEST sheet')}”. Sending again replaces those rows.</span>` : ''}` : ''}
+    <a class="btn ${ins.status === 'complete' ? 'primary' : 'ghost'}" href="#/i/${ins.id}/report">${icon('doc')} Documentation</a>
+    ${S.role === 'admin' ? `${ins.status === 'complete' && !ins.shared?.at ? `<button class="btn ghost" data-act="share-ins">${icon('up')} Not shared yet — share for check</button>` : ''}
+      ${ins.shared?.at ? `<span class="muted sm sent-note">Shared for check ${new Date(ins.shared.at).toLocaleString()} — other engineers see it on their Home screen.</span>` : ''}
+      <button class="btn ghost" data-act="send-appsheet">${icon('send')} Send to AppSheet <span class="tag ${S.asMode === 'LIVE' ? 'live' : ''}">${S.asMode || 'TEST'}</span></button>
+      ${Object.entries(ins.appsheet?.sent || (ins.appsheet?.sentAt ? { TEST: { at: ins.appsheet.sentAt, sheet: ins.appsheet.sheet } } : {})).map(([m, v]) => `<span class="muted sm sent-note">Sent to ${m} (“${esc(v.sheet || '')}”) ${new Date(v.at).toLocaleString()}. Sending again replaces those rows.</span>`).join('')}` : ''}
     <button class="btn ghost" data-act="export-xlsx">${icon('down')} Excel (workbook format)</button>
     <button class="btn ghost" data-act="export-pkg">${icon('down')} Backup file</button>
     <button class="btn ghost danger" data-act="delete-ins">${icon('trash')} Delete inspection</button>
   </div>`;
 }
 
+// ---------- SIGN-OFF (inspector before finishing, reviewer for the check) ----------
+// Each signer fills name / license / signature / stamp once; it starts from their profile and can be saved back to it.
+function signer(role) {
+  S.sign ||= {};
+  if (!S.sign[role] || S.sign[role].insId !== S.ins.id) {
+    const p = S.profile || {}; const ins = S.ins;
+    const own = role === 'inspector' && ins.signature && !p.signature;
+    S.sign[role] = { insId: ins.id, name: role === 'inspector' ? (ins.inspector || p.name || '') : (p.name || ''), license: p.license || '',
+      sig: own ? ins.signature : p.signature || null, stamp: p.stamp || null, mode: own || p.signature ? 'image' : 'draw', drawn: null, save: true };
+  }
+  return S.sign[role];
+}
+function signerHTML(role) {
+  const g = signer(role); const p = S.profile || {};
+  const differs = g.name !== (p.name || '') || g.license !== (p.license || '') || (g.mode === 'draw' ? !!g.drawn : g.sig !== (p.signature || null)) || g.stamp !== (p.stamp || null);
+  return `<div class="signer" data-role="${role}">
+    <div class="form-grid">
+      <label class="field"><span>Name</span><input data-sg="name" data-role="${role}" value="${esc(g.name)}" autocomplete="name" placeholder="Full name"></label>
+      <label class="field"><span>PE license no. <small class="muted">(optional)</small></span><input data-sg="license" data-role="${role}" value="${esc(g.license)}"></label>
+    </div>
+    ${g.mode === 'draw'
+    ? `<div class="sigpad"><canvas data-sigpad="${role}" width="900" height="260"></canvas><span class="sig-hint">${g.drawn ? '' : 'Sign here'}</span>${g.stamp ? `<img class="stamp-ov" src="${g.stamp}" alt="">` : ''}</div>`
+    : `<div class="sig-show">${g.sig ? `<img class="sig" src="${g.sig}" alt="Signature">` : '<span class="muted sm">No signature</span>'}${g.stamp ? `<img class="stamp" src="${g.stamp}" alt="">` : ''}</div>`}
+    <div class="sg-btns">
+      ${g.mode === 'draw' ? `${p.signature || g.sig ? `<button class="btn ghost sm" data-act="sg-image" data-role="${role}">${icon('img')} Use saved signature</button>` : ''}<button class="btn ghost sm" data-act="sg-clear" data-role="${role}">Clear</button>`
+      : `<button class="btn ghost sm" data-act="sg-draw" data-role="${role}">${icon('pen')} Draw instead</button>`}
+      <button class="btn ghost sm" data-act="sg-up" data-role="${role}" data-v="sig">${icon('up')} Upload signature</button>
+      <button class="btn ghost sm" data-act="sg-up" data-role="${role}" data-v="stamp">${icon('up')} ${g.stamp ? 'Change' : 'Add'} PE stamp</button>
+      ${g.stamp ? `<button class="btn ghost sm" data-act="sg-rmstamp" data-role="${role}" aria-label="Remove stamp">${icon('trash')} Stamp</button>` : ''}
+    </div>
+    ${differs || !p.name ? `<label class="chk"><input type="checkbox" data-sg="save" data-role="${role}" ${g.save ? 'checked' : ''}> Save to my profile for next time</label>` : '<p class="muted sm">From your profile.</p>'}
+  </div>`;
+}
+/** The signer's details, or an error message. Saves to the profile when asked. */
+async function takeSigner(role) {
+  const g = signer(role);
+  const sig = g.mode === 'draw' ? g.drawn : g.sig;
+  if (!g.name.trim()) return { error: 'Enter your name to sign' };
+  if (!sig) return { error: 'Add a signature (draw or upload) to sign' };
+  if (g.save) {
+    S.profile = { ...S.profile, name: g.name.trim(), license: g.license.trim() || S.profile?.license || '', signature: sig, stamp: g.stamp || S.profile?.stamp || null };
+    await kvSet('profile', S.profile); kvSet('inspector', S.profile.name);
+  }
+  return { name: g.name.trim(), license: g.license.trim(), signature: sig, stamp: g.stamp || null };
+}
+
 function signoffCard(ins) {
-  const p = S.profile || {};
-  const sigImg = (src, stamp) => `<div class="sig-show">${stamp ? `<img class="stamp" src="${stamp}" alt="">` : ''}${src ? `<img class="sig" src="${src}" alt="Signature">` : ''}</div>`;
+  const show = (src, stamp) => `<div class="sig-show">${src ? `<img class="sig" src="${src}" alt="Signature">` : ''}${stamp ? `<img class="stamp" src="${stamp}" alt="">` : ''}</div>`;
   const rv = ins.review;
-  return `<section class="card">
+  return `<section class="card signoff">
     <h2>Sign-off</h2>
     <div class="sign-row"><small>Inspected by</small>
-      ${ins.status === 'complete' ? `${sigImg(ins.signature, ins.inspectorStamp)}<b>${esc(ins.inspector || '—')}</b>`
-    : p.signature && !S.drawSig ? `${sigImg(p.signature, p.stamp)}<div class="sig-actions"><span class="muted sm">${esc(p.name || ins.inspector || '')} · your saved signature${p.stamp ? ' + stamp' : ''} is added when you finish</span><button class="btn ghost sm" data-act="draw-sig">Draw instead</button></div>`
-      : `<div class="sigpad"><canvas id="sig" width="900" height="260"></canvas><span class="sig-hint">${ins.signature ? '' : 'Sign here'}</span></div>
-      <div class="sig-actions"><span class="muted sm">${esc(ins.inspector || 'Inspector')} · ${fmtDate(ins.date)}${p.signature ? '' : ' · <a class="link" href="#/settings">save your signature</a> to skip this next time'}</span><button class="btn ghost sm" data-act="sig-clear">Clear</button></div>`}
+      ${ins.status === 'complete' ? `${show(ins.signature, ins.inspectorStamp)}<b>${esc(ins.inspector || '—')}${ins.inspectorLicense ? ', P.E.' : ''}</b>` : signerHTML('inspector')}
     </div>
-    ${ins.status === 'complete' ? `<div class="sign-row"><small>Checked by</small>${rv ? `${sigImg(rv.signature, rv.stamp)}<b>${esc(rv.name)}${rv.license ? ', P.E.' : ''}</b><span class="muted sm">${fmtDate(rv.date)}</span>`
-      : `<p class="muted sm">Waiting for an engineer to check and sign. They open this inspection (shared, or from a backup file) and tap <b>Check &amp; sign</b>.</p>`}</div>` : ''}
+    ${ins.status === 'complete' ? `<div class="sign-row"><small>Checked by</small>
+      ${rv ? `${show(rv.signature, rv.stamp)}<b>${esc(rv.name)}${rv.license ? ', P.E.' : ''}</b><span class="muted sm">${fmtDate(rv.date)}</span>` : signerHTML('reviewer')}
+    </div>` : ''}
   </section>`;
 }
 
 function setupSignature() {
-  const cv = $('#sig'); if (!cv) return;
-  const ctx = cv.getContext('2d');
-  const ink = getComputedStyle(document.documentElement).getPropertyValue('--text').trim() || '#fff';
-  if (S.ins.signature) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0); img.src = S.ins.signature; }
-  let drawing = false, last = null;
-  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)]; };
-  cv.addEventListener('pointerdown', (e) => { drawing = true; last = pos(e); cv.setPointerCapture(e.pointerId); $('.sig-hint').textContent = ''; });
-  cv.addEventListener('pointermove', (e) => {
-    if (!drawing) return; const p = pos(e);
-    ctx.strokeStyle = ink; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke(); last = p;
-  });
-  const end = () => { if (!drawing) return; drawing = false; S.ins.signature = cv.toDataURL('image/png'); save(); };
-  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  for (const cv of $$('canvas[data-sigpad]')) {
+    const role = cv.dataset.sigpad; const g = signer(role); const ctx = cv.getContext('2d');
+    if (g.drawn) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0); img.src = g.drawn; }
+    let drawing = false, last = null;
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)]; };
+    cv.addEventListener('pointerdown', (e) => { drawing = true; last = pos(e); cv.setPointerCapture(e.pointerId); cv.parentElement.querySelector('.sig-hint').textContent = ''; });
+    cv.addEventListener('pointermove', (e) => {
+      if (!drawing) return; const p = pos(e);
+      ctx.strokeStyle = '#14185A'; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke(); last = p;
+    });
+    const end = () => { if (!drawing) return; drawing = false; g.drawn = cv.toDataURL('image/png'); };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  }
 }
 
 // ---------- after render ----------
@@ -925,6 +971,13 @@ document.addEventListener('click', async (e) => {
     }
     case 'send-appsheet': sendToAppSheet(b); break;
     case 'as-save': await saveSettings(); break;
+    case 'as-mode': {
+      const raw = await getRaw();
+      if (d.v === 'LIVE' && raw.mode !== 'LIVE' && !confirm('Switch to LIVE? Sending will write to the live AppSheet sheet and its photo folders.')) break;
+      for (const m of ['TEST', 'LIVE']) raw[m === 'LIVE' ? 'live' : 'test'] = { url: $(`#as-url-${m}`).value.trim(), key: $(`#as-key-${m}`).value.trim() };
+      raw.mode = d.v; S.asMode = d.v; await saveRaw(raw); renderSettings(); break;
+    }
+    case 'back': if (history.length > 1) { e.preventDefault(); history.back(); } break;
     case 'as-test': await saveSettings(true); break;
     case 'as-clear-cache': await clearCache(); toast('Photo cache cleared'); renderSettings(); break;
     case 'gps':
@@ -988,24 +1041,25 @@ document.addEventListener('click', async (e) => {
       ins.findings.push({ id: uid(), carriedFrom: f.id, part: f.part, damage: f.damage, location: f.notes || '', notes: `Carried forward from ${fmtDate(ins.previous?.date)}.`, status: d.v, damagePhotos: [] });
       save(); renderInspection(); toast(d.v === 'Repaired' ? 'Logged as repaired' : 'Logged as still damaged'); break;
     }
-    case 'sig-clear': { const cv = $('#sig'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); ins.signature = null; $('.sig-hint').textContent = 'Sign here'; save(); break; }
+    case 'sg-draw': signer(d.role).mode = 'draw'; renderInspection(); break;
+    case 'sg-image': { const g = signer(d.role); g.mode = 'image'; g.sig ||= S.profile?.signature || null; renderInspection(); break; }
+    case 'sg-clear': signer(d.role).drawn = null; renderInspection(); break;
+    case 'sg-rmstamp': signer(d.role).stamp = null; renderInspection(); break;
+    case 'sg-up': profImgTarget = `sign:${d.role}:${d.v}`; profInput.click(); break;
     case 'complete': {
       const st = stats(ins, S.checklist);
+      const who = await takeSigner('inspector'); if (who.error) { toast(who.error); break; }
       if (st.total - st.done && !confirm(`${st.total - st.done} items are not rated. Finish anyway?`)) break;
-      const p = S.profile || {};
-      if (!ins.signature && p.signature) ins.signature = p.signature;
-      if (p.stamp && !ins.inspectorStamp && (!ins.inspector || ins.inspector === p.name)) ins.inspectorStamp = p.stamp;
-      if (p.license && !ins.inspectorLicense && (!ins.inspector || ins.inspector === p.name)) ins.inspectorLicense = p.license;
-      ins.status = 'complete'; ins.completedAt = Date.now(); S.drawSig = false; await save(true); renderInspection();
-      if (navigator.onLine && await canShare()) { try { await shareInspection(ins); await save(true); toast('Finished · shared for check'); renderInspection(); } catch (err) { toast(`Finished. Not shared: ${err.message}`, 5000); } }
-      else toast('Finished · ready for check');
+      Object.assign(ins, { inspector: who.name, signature: who.signature, inspectorStamp: who.stamp, inspectorLicense: who.license });
+      ins.status = 'complete'; ins.completedAt = Date.now(); S.sign = {}; await save(true); renderInspection();
+      if (navigator.onLine && await canShare()) { try { await shareInspection(ins); await save(true); toast('Finished · shared for check'); renderInspection(); } catch (err) { toast(`Finished, but not shared yet: ${err.message}`, 5000); } }
+      else toast('Finished — it will be shared for check when you tap Share (needs signal)', 4500);
       break;
     }
     case 'review-sign': {
-      const p = S.profile || {};
-      if (!p.name || !p.signature) { toast('Add your name and signature in Settings → Profile first'); go('#/settings'); break; }
-      if (p.name === ins.inspector && !confirm('You are also the inspector. Sign the check anyway?')) break;
-      ins.review = { name: p.name, license: p.license || '', signature: p.signature, stamp: p.stamp || null, date: today() };
+      const who = await takeSigner('reviewer'); if (who.error) { toast(who.error); break; }
+      if (who.name === ins.inspector && !confirm('You are also the inspector. Sign the check anyway?')) break;
+      ins.review = { ...who, date: today() }; S.sign = {};
       await save(true); renderInspection(); toast('Checked and signed');
       if (navigator.onLine && await canShare()) { try { await shareInspection(ins); await save(true); } catch (err) { toast(`Signed. Shared copy not updated: ${err.message}`, 5000); } }
       break;
@@ -1023,7 +1077,6 @@ document.addEventListener('click', async (e) => {
       catch (err) { toast(`Could not open: ${err.message}`); b.disabled = false; }
       break;
     }
-    case 'draw-sig': S.drawSig = true; renderInspection(); break;
     case 'cert-mode': ins.certMode = d.v; save(true); renderInspection(); break;
     case 'repair-item': openRepair({ key: d.key }); break;
     case 'repair-finding': openRepair({ fid: d.id }); break;
@@ -1059,7 +1112,8 @@ document.addEventListener('input', (e) => {
       toast(`Now ${seriesLabel(rigSeries(S.ins.rig))}: defaults re-applied · ${n} items N/A (your ratings kept)`, 4200);
     }
     save();
-  } else if (t.dataset.dockNote !== undefined) { S.ins.notes[S.dockKey] = t.value; save(); }
+  } else if (t.dataset.sg) { const g = signer(t.dataset.role); g[t.dataset.sg] = t.type === 'checkbox' ? t.checked : t.value; }
+  else if (t.dataset.dockNote !== undefined) { S.ins.notes[S.dockKey] = t.value; save(); }
   else if (t.dataset.bindNote !== undefined) { S.ins.notes[S.itemIndex[+t.dataset.bindNote]] = t.value; save(); }
   else if (t.dataset.bindText !== undefined) { S.ins.text[S.itemIndex[+t.dataset.bindText]] = t.value; save(); }
 });
@@ -1268,6 +1322,11 @@ let profImgTarget = null;
 const profInput = document.createElement('input'); profInput.type = 'file'; profInput.accept = 'image/*';
 profInput.addEventListener('change', async () => {
   const f = profInput.files[0]; profInput.value = ''; if (!f || !profImgTarget) return;
+  if (profImgTarget.startsWith('sign:')) {
+    const [, role, what] = profImgTarget.split(':'); const g = signer(role); const img = await toPNG(f, what === 'stamp' ? 700 : 1000);
+    if (what === 'stamp') g.stamp = img; else { g.sig = img; g.mode = 'image'; }
+    renderInspection(); return;
+  }
   S.profile[profImgTarget] = await toPNG(f, profImgTarget === 'stamp' ? 600 : 900);
   await kvSet('profile', S.profile); renderSettings(); toast(profImgTarget === 'stamp' ? 'Stamp saved' : 'Signature saved');
 });
@@ -1295,9 +1354,11 @@ async function sendToAppSheet(btn) {
   const ins = S.ins; const c = await getConfig();
   if (!c.url || !c.key) { toast('Set up the AppSheet link first (Settings)'); go('#/settings'); return; }
   const st = stats(ins, S.checklist);
-  const msg = `Send Rig ${ins.rig.name} (${fmtDate(ins.date)}) to the TEST AppSheet sheet?\n\n`
+  const live = c.mode === 'LIVE';
+  const msg = `${live ? '⚠ LIVE — ' : ''}Send Rig ${ins.rig.name} (${fmtDate(ins.date)}) to the ${c.mode} AppSheet sheet?\n\n`
     + `${ins.status === 'complete' ? 'Status: Complete' : 'Status: In progress (not marked complete yet)'} · ${st.done}/${st.total} items rated · ${ins.findings.length} findings.\n`
-    + `${ins.appsheet?.sentAt ? 'It was sent before — those rows will be replaced, not duplicated.' : 'New rows will be added.'}`;
+    + `${ins.appsheet?.sent?.[c.mode] ? 'It was sent before — those rows will be replaced, not duplicated.' : 'New rows will be added.'}`
+    + `${live ? '\n\nThis writes to the real AppSheet data and photo folders.' : ''}`;
   if (!confirm(msg)) return;
   if (!navigator.onLine) { toast('You are offline — send once you have signal'); return; }
   const label = btn.innerHTML; btn.disabled = true;
@@ -1310,14 +1371,15 @@ async function sendToAppSheet(btn) {
 }
 
 async function renderSettings() {
-  if (S.role !== 'admin') { go('#/'); return; }
-  const c = await getConfig(); const cs = await cacheStats();
+  const admin = S.role === 'admin';
+  const raw = admin ? await getRaw() : null; const cs = admin ? await cacheStats() : null;
+  const conn = (m) => raw[m === 'LIVE' ? 'live' : 'test'];
   app.innerHTML = `${topbar()}<main class="wrap">
-    <a class="back" href="#/">${icon('back')} Inspections</a>
+    <a class="back" href="#/" data-act="back">${icon('back')} Back</a>
     <h1 class="page-title">Settings</h1>
-    <section class="card">
+    ${admin ? `<section class="card">
       <h2>Profile</h2>
-      <p class="muted sm">Your name fills the inspector field; your signature and PE stamp go on reports and certificates you sign. Saved on this device.</p>
+      <p class="muted sm">Your name fills the inspector field. Your signature and PE stamp go on reports and certificates you sign. Saved on this device.</p>
       <div class="form-grid">
         <label class="field"><span>Name</span><input id="pf-name" value="${esc(S.profile?.name || '')}" autocomplete="name" placeholder="e.g. Calin Canahai"></label>
         <label class="field"><span>PE license no. <small class="muted">(optional)</small></span><input id="pf-lic" value="${esc(S.profile?.license || '')}"></label>
@@ -1326,26 +1388,24 @@ async function renderSettings() {
       <div class="prof-imgs">
         ${['signature', 'stamp'].map((k) => `<div class="prof-img"><small>${k === 'signature' ? 'Signature' : 'PE stamp'}</small>
           <div class="pi-box">${S.profile?.[k] ? `<img src="${S.profile[k]}" alt="">` : `<span class="muted sm">No ${k === 'signature' ? 'signature' : 'stamp'} yet</span>`}</div>
-          <div class="pi-btns"><button class="btn ghost sm" data-act="prof-img" data-v="${k}">${icon('up')} Upload image</button>${S.profile?.[k] ? `<button class="btn ghost sm" data-act="prof-rm" data-v="${k}">${icon('trash')}</button>` : ''}</div></div>`).join('')}
+          <div class="pi-btns"><button class="btn ghost sm" data-act="prof-img" data-v="${k}">${icon('up')} Upload</button>${S.profile?.[k] ? `<button class="btn ghost sm" data-act="prof-rm" data-v="${k}">${icon('trash')}</button>` : ''}</div></div>`).join('')}
       </div>
       <button class="btn primary" data-act="prof-save">Save profile</button>
     </section>
     <section class="card">
       <h2>One-handed mode</h2>
-      <p class="muted sm">Puts the main buttons (OK, Next, Save, + Finding) on the side of your thumb.</p>
+      <p class="muted sm">Puts the main buttons (OK, Next, Save, + Finding) on your thumb's side.</p>
       <div class="seg">${[['right', 'Right-handed'], ['left', 'Left-handed']].map(([k, l]) => `<button class="${(S.profile?.hand || 'right') === k ? 'on' : ''}" data-act="hand" data-v="${k}">${l}</button>`).join('')}</div>
     </section>
     <section class="card">
-      <div class="card-head"><h2>AppSheet link</h2><span class="tag">${esc(c.mode)}</span></div>
-      <p class="muted sm">Connects to the Google Apps Script attached to the <b>TEST</b> copy of the AppSheet sheet (see <span class="mono">apps-script/SETUP.md</span>). Saved on this device only.</p>
-      <div class="form-grid">
-        <label class="field span2"><span>Script web app URL</span><input id="as-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url)}" autocomplete="off"></label>
-        <label class="field"><span>Access key</span><input id="as-key" type="password" value="${esc(c.key)}" autocomplete="off" placeholder="API_KEY from the script"></label>
-        <label class="field"><span>Inspector email for AppSheet</span><input id="as-email" type="email" value="${esc(c.inspectorEmail || S.profile?.email || '')}" placeholder="you@veristic.com"></label>
-      </div>
-      <div class="field"><span>Sheet</span><div class="seg"><button class="on">TEST</button><button disabled title="Locked until testing is signed off">Live 🔒</button></div>
-        <small class="muted">Live stays locked until the TEST sheet has been checked. Unlocking it is a code change, on purpose.</small></div>
-      <div class="actions row"><button class="btn primary" data-act="as-save">Save</button><button class="btn ghost" data-act="as-test">Save &amp; test connection</button></div>
+      <div class="card-head"><h2>AppSheet link</h2><span class="tag ${raw.mode === 'LIVE' ? 'live' : ''}">${raw.mode}</span></div>
+      <p class="muted sm">Two connections: <b>TEST</b> (script on the TEST copy) and <b>LIVE</b> (script on the live AppSheet sheet). The one selected is used for sending, sharing for check and past photos. See <span class="mono">apps-script/SETUP.md</span>.</p>
+      <div class="field"><span>Send to</span><div class="seg">${['TEST', 'LIVE'].map((m) => `<button class="${raw.mode === m ? 'on' : ''} ${m === 'LIVE' ? 'live' : ''}" data-act="as-mode" data-v="${m}">${m}</button>`).join('')}</div></div>
+      ${['TEST', 'LIVE'].map((m) => `<fieldset class="conn ${raw.mode === m ? 'cur' : ''}"><legend>${m} script</legend><div class="form-grid">
+        <label class="field span2"><span>Web app URL</span><input id="as-url-${m}" type="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(conn(m).url || '')}" autocomplete="off"></label>
+        <label class="field span2"><span>Access key</span><input id="as-key-${m}" type="password" value="${esc(conn(m).key || '')}" autocomplete="off"></label></div></fieldset>`).join('')}
+      <label class="field"><span>Inspector email for AppSheet</span><input id="as-email" type="email" value="${esc(raw.inspectorEmail || S.profile?.email || '')}" placeholder="you@veristic.com"></label>
+      <div class="actions row"><button class="btn primary" data-act="as-save">Save</button><button class="btn ghost" data-act="as-test">Save &amp; test ${esc(raw.mode)}</button></div>
       <div id="as-result" class="muted sm"></div>
     </section>
     <section class="card">
@@ -1353,19 +1413,27 @@ async function renderSettings() {
       <p class="muted sm">Photos from past AppSheet inspections are downloaded the first time a report shows them, then kept here for offline use.</p>
       <p><b>${cs.count}</b> photos · ${(cs.bytes / 1048576).toFixed(1)} MB</p>
       <button class="btn ghost sm" data-act="as-clear-cache">Clear photo cache</button>
+    </section>` : ''}
+    <section class="card">
+      <h2>Account</h2>
+      <p class="muted sm">Signed in as <b>${esc(S.role === 'customer' ? S.displayName : 'Veristic (admin)')}</b>${S.role === 'customer' ? ` · ${esc(S.displayName)} portal` : ''}. Inspections saved on this device stay here after signing out.</p>
+      <button class="btn ghost danger" data-act="signout">${icon('lock')} Sign out</button>
     </section>
   </main>`;
   netPill();
 }
 
 async function saveSettings(test) {
-  const c = { ...(await getConfig()), url: $('#as-url').value.trim(), key: $('#as-key').value.trim(), inspectorEmail: $('#as-email').value.trim(), mode: 'TEST' };
-  await saveConfig(c); toast('Saved');
+  const raw = await getRaw();
+  for (const m of ['TEST', 'LIVE']) raw[m === 'LIVE' ? 'live' : 'test'] = { url: $(`#as-url-${m}`).value.trim(), key: $(`#as-key-${m}`).value.trim() };
+  raw.inspectorEmail = $('#as-email').value.trim();
+  await saveRaw(raw); toast('Saved');
   if (!test) return;
   const out = $('#as-result'); out.textContent = 'Testing…';
   try {
     const r = await ping();
-    out.innerHTML = `<span class="ok-text">Connected</span> to <b>${esc(r.sheet)}</b> (${esc(r.mode)}) · tabs: ${esc(r.tabs.join(', '))} · photo folder: ${esc(r.photoFolder)}${r.readFolder ? ` · reading AppSheet photos from: ${esc(r.readFolder)}` : ' · AppSheet photo folder not set yet'}`;
+    const ok = r.mode === raw.mode;
+    out.innerHTML = `${ok ? '<span class="ok-text">Connected</span>' : '<span class="err-text">Mode mismatch</span>'} to <b>${esc(r.sheet)}</b> — script is in <b>${esc(r.mode)}</b> mode${ok ? '' : `, app is set to ${esc(raw.mode)}`} · photos write to: ${esc(r.photoFolder)}${r.readFolder ? ` · past photos from: ${esc(r.readFolder)}` : ''}`;
   } catch (err) { out.innerHTML = `<span class="err-text">Not connected:</span> ${esc(err.message)}`; }
 }
 

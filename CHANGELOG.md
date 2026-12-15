@@ -1,5 +1,32 @@
 # Changelog
 
+## v11 — 2026-12-15
+
+**Going live**
+- Settings has two AppSheet connections, TEST and LIVE, with a switch between them. The app asks you to confirm before switching to LIVE and before every live send. It also refuses to send if the script's mode doesn't match the app's.
+- In LIVE mode, photos are written straight into the AppSheet folders (Findings_Images, Mast Inspection_Images, Substructure Inspection_Images), using AppSheet's own file naming.
+- New `setupLive()` and `addSeriesColumns()` in Code.gs. SETUP.md has the go-live steps.
+
+**Sign-off**
+- Redesigned for both the inspector and the reviewer. Name, license, signature (saved, drawn or uploaded) and PE stamp are all entered right on the card.
+- "Use saved signature" switches back from drawing to your saved one.
+- "Save to my profile for next time" stores what you entered.
+- Finish now shares for the engineer check automatically. A separate share button appears only if that share didn't go through, e.g. when offline.
+
+**Documents**
+- The "Report & certificate" button is now "Documentation".
+- Saved PDFs are named: customer, rig, CAT type and ID, COI and certificate number.
+- Reports scale to fit phone screens.
+- The map sits under Location at the same column width, with coordinates under the county.
+- Signature and stamp are bigger. The signature is fully opaque and the stamp slightly see-through. The stamp overlaps the signature, offset to one side, and both are placed and rotated slightly differently on each document.
+- The new company address, phone number and website are used throughout.
+
+**App**
+- Vector logos are used everywhere.
+- The settings cog has been redrawn so its inner circle is centred, and it now appears on every screen.
+- Sign out has moved into Settings.
+- Sections that are on can be switched off from the checklist.
+
 ## v10 — 2026-12-15
 
 - **Vector logo.** The Veristic logo was traced to SVG (`assets/logo-full.svg`, `logo-white.svg`), so it's sharp

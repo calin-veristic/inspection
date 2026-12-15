@@ -3,7 +3,10 @@ export const CONFIG = {
   appName: 'RigCheck',
   companyName: 'Veristic Manufacturing', // shown on the report, certificate and portal
   companyTagline: 'Rig Design & Engineering',
-  companyContact: '[Address] · [Phone] · [Website]',
+  companyContact: '1964 Portsmouth St, Houston, TX 77098 · (281) 879-4571 · www.veristic.com',
+  companyAddress: '1964 Portsmouth St, Houston, TX 77098',
+  companyPhone: '(281) 879-4571',
+  companyWeb: 'www.veristic.com',
   inspectionIntervalMonths: 24,         // Cat III repeat interval used for "next due"
   catIVIntervalYears: 10,               // Cat IV repeat interval
   standard: 'API RP 4G',
