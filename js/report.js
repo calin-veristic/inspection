@@ -1,6 +1,6 @@
 // Printable report + certificate, built from the live inspection. Print → "Save as PDF".
 import { CONFIG } from './config.js';
-import { RATING_INFO, stats, result, nextDue, issues, fmtDate, dueDates } from './model.js';
+import { RATING_INFO, stats, result, nextDue, issues, fmtDate, dueDates, certIssued } from './model.js';
 import { sealSVG } from './seal.js';
 
 const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : '—');
@@ -13,6 +13,8 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const dd = dueDates(ins.rigId, S.past, { date: ins.date, type: ins.type, status: 'Complete' });
   const due = dd.cat3 || nextDue(ins.date);
   const rv = ins.review || null;
+  const cert = certIssued(ins, res);
+  const repaired = (k) => ins.repairs && ins.repairs[k];
   const sigBlock = (label, name, sig, stamp, sub) => `<div><small>${label}</small><div class="rp-sigline">${stamp ? `<img class="stamp" src="${stamp}" alt="PE stamp">` : ''}${sig ? `<img class="sig" src="${sig}" alt="Signature">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
   const insName = esc(ins.inspector || '[Inspector name]') + (ins.inspectorLicense ? ', P.E.' : '');
   const rvName = rv ? `${esc(rv.name)}${rv.license ? ', P.E.' : ''}` : '[Engineer name], P.E.';
@@ -36,13 +38,13 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   <div class="rp-toolbar no-print">
     <a class="btn ghost" href="${back}">← Back</a>
     <span class="grow"></span>
-    <label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>
+    ${cert ? '<label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>' : '<span class="rp-opt">Report only — no certificate</span>'}
     <button class="btn primary" onclick="window.print()">Print / Save as PDF</button>
   </div>
   <div class="rp">
     <!-- PAGE 1 -->
     <section class="rp-page">
-      <div class="rp-band"><div><img class="rp-logo" src="assets/logo-full.png" alt="${esc(CONFIG.companyName)}"><div class="rp-band-tag">${esc(CONFIG.companyTagline)}</div></div>
+      <div class="rp-band"><div><img class="rp-logo" src="assets/logo-full.svg" alt="${esc(CONFIG.companyName)}"><div class="rp-band-tag">${esc(CONFIG.companyTagline)}</div></div>
         <div class="rp-id">Inspection ID <b class="mono">${esc(ins.id)}</b><br>Page 1</div></div>
       <div class="rp-eyebrow">${esc(CONFIG.standard)} · ${esc(ins.type)} Inspection</div>
       <h1>Mast &amp; Substructure Inspection Report</h1>
@@ -76,7 +78,8 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
 
       <div class="rp-result">
         <div class="rp-res t-${res.tone}"><small>3 · Overall result</small><b>${res.title}</b><p>${esc(res.sub)}</p>
-          <p>Next Category III inspection due: <b>${fmtDate(due)}</b>${dd.cat4 ? `<br>Next Category IV inspection due: <b>${fmtDate(dd.cat4)}</b>` : ''}</p></div>
+          ${cert ? `<p>Next Category III inspection due: <b>${fmtDate(due)}</b>${dd.cat4 ? `<br>Next Category IV inspection due: <b>${fmtDate(dd.cat4)}</b>` : ''}</p>`
+    : '<p><b>No certificate issued.</b> The inspection remains due until the open items are repaired and verified. This report is provided for the owner’s records and for planning repairs.</p>'}</div>
         <div class="rp-tiles">
           <div><b class="c-ok">${st.counts.OK}</b><small>Items OK</small></div>
           <div><b class="c-x">${xCount}</b><small>Action items</small></div>
@@ -98,7 +101,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
       <h2>5 · Action &amp; monitor items</h2>
       ${actions.length ? `<table class="rp-t rp-act"><tbody>${actions.sort((a, b) => a.rating.localeCompare(b.rating)).map((i) => `<tr>
         <td class="mono">${i.part === 'mast' ? 'M' : 'S'} ${esc(i.item.code)}</td><td><b>${esc(i.item.label)}</b>${i.note ? ` — ${esc(i.note)}` : ''}</td>
-        <td class="rt"><span class="rp-chip t-${RATING_INFO[i.rating].tone}">${i.rating} · ${RATING_INFO[i.rating].long.replace('Repair ', '')}</span></td></tr>`).join('')}</tbody></table>` : '<p class="rp-muted">None.</p>'}
+        <td class="rt">${repaired(i.key) ? `<span class="rp-chip t-ok">Repaired ${fmtDate(repaired(i.key).date)}</span> ` : ''}<span class="rp-chip t-${RATING_INFO[i.rating].tone}">${i.rating} · ${RATING_INFO[i.rating].long.replace('Repair ', '')}</span></td></tr>`).join('')}</tbody></table>` : '<p class="rp-muted">None.</p>'}
       <div class="rp-notes">
         <div><b>Not inspectable (U) — ${notInsp.length} items</b><p>${notInsp.map((i) => `${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} ${esc(i.item.label)}${i.note ? ` (${esc(i.note)})` : ''}`).join('; ') || 'None.'}</p></div>
         <div><b>Rating key</b><p>OK acceptable · U unable to inspect · M monitor · N/A not applicable · X1 immediate · X2 next rig move · X3 next maintenance · X4 next Cat III</p></div>
@@ -127,7 +130,8 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
       <div class="rp-sig3">
         ${sigBlock('Inspected by', insName, ins.signature, ins.inspectorStamp, `${ins.inspectorLicense ? `License No. ${esc(ins.inspectorLicense)} · ` : ''}Date: ${fmtDate(ins.date)}`)}
         ${sigBlock('Checked &amp; approved by', rvName, rv?.signature, rv?.stamp, rv ? `${rv.license ? `License No. ${esc(rv.license)} · ` : ''}Date: ${fmtDate(rv.date)}` : 'License No. [_____]')}
-        <div class="rp-due"><small>Next Cat. III due</small><b>${fmtDate(due)}</b>${dd.cat4 ? `<small style="margin-top:8px">Next Cat. IV due</small><b>${fmtDate(dd.cat4)}</b>` : ''}</div>
+        ${cert ? `<div class="rp-due"><small>Next Cat. III due</small><b>${fmtDate(due)}</b>${dd.cat4 ? `<small style="margin-top:8px">Next Cat. IV due</small><b>${fmtDate(dd.cat4)}</b>` : ''}</div>`
+    : '<div class="rp-due nc"><small>Certificate</small><b>Not issued</b><small style="margin-top:6px">Inspection remains due</small></div>'}
       </div>
       ${foot}
     </section>
@@ -135,7 +139,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     <!-- CERTIFICATE -->
     <section class="rp-cert" id="cert">
       <div class="c-frame"><div class="c-inner">
-        <img class="c-logo" src="assets/logo-full.png" alt="${esc(CONFIG.companyName)}">
+        <img class="c-logo" src="assets/logo-full.svg" alt="${esc(CONFIG.companyName)}">
         <h1>CERTIFICATE OF INSPECTION</h1>
         <div class="c-sub">${esc(CONFIG.standard)} · ${esc(ins.type)} · Drilling Structure</div>
         <p class="c-stmt">${res.cert
@@ -157,11 +161,12 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     </section>
   </div>`;
 
-  document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; });
+  if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; });
+  else document.getElementById('cert').remove();
   if (certOnly) {
     app.querySelectorAll('.rp-page').forEach((el) => el.remove());
     document.querySelector('.rp-opt').remove();
-    if (!res.cert) document.getElementById('cert').insertAdjacentHTML('beforebegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
+    if (!cert) app.querySelector('.rp').insertAdjacentHTML('afterbegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
     return;
   }
 
@@ -177,8 +182,9 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     document.getElementById('rp-fphotos').innerHTML = `<h2>Finding photos</h2><div class="rp-fphotos">${html.join('')}</div>`;
   }
 
-  // photo log: checklist photos
+  // photo log: checklist photos (issue photos, then repair photos)
   const shots = [];
+  for (const [key, r] of Object.entries(ins.repairs || {})) (r.photos || []).forEach((p) => shots.push({ p, cap: `${key.startsWith('mast') ? 'Mast' : 'Sub'} ${key.split(':')[1].split(' ')[0]} — repaired ${fmtDate(r.date)}` }));
   for (const [key, ids] of Object.entries(ins.photos)) {
     const [part, ...k] = key.split(':'); const hdr = k.join(':'); const code = hdr.split(' ')[0];
     const it = S.checklist[part].flatMap((sec) => sec.groups.flatMap((g) => g.items)).find((x) => x.key === hdr);

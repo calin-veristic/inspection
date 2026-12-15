@@ -147,20 +147,30 @@ export function stats(ins, checklist) {
 const ORDER = ['OK', 'NA', 'U', 'M', 'X4', 'X3', 'X2', 'X1'];
 export function worse(a, b) { return b == null || ORDER.indexOf(a) > ORDER.indexOf(b); }
 
+/** X-rated items that have not been marked repaired. */
+export function openX(ins) {
+  const c = { X1: 0, X2: 0, X3: 0, X4: 0 };
+  for (const [k, v] of Object.entries(ins.ratings || {})) if (v in c && !(ins.repairs && ins.repairs[k])) c[v]++;
+  return c;
+}
+
 export function result(ins, st) {
   const open = ins.findings.filter((f) => f.status !== 'Repaired').length;
-  const c = st.counts;
+  const c = openX(ins);
   if (c.X1 > 0) return { tone: 'x', title: 'Not fit for service', sub: `${c.X1} item(s) need immediate repair before operation.`, cert: false };
-  if (open || c.X2 || c.X3 || c.X4) return { tone: 'm', title: 'Fit for service — with conditions', sub: conditionsText(ins, st, open), cert: true };
+  if (open || c.X2 || c.X3 || c.X4) return { tone: 'm', title: 'Fit for service — with conditions', sub: conditionsText(c, open), cert: true };
   return { tone: 'ok', title: 'Fit for service', sub: 'No open findings or action items.', cert: true };
 }
 
-function conditionsText(ins, st, open) {
+/** Is a certificate issued for this inspection? (Result allows it and the inspector didn't choose "report only".) */
+export function certIssued(ins, res) { return res.cert && ins.certMode !== 'none'; }
+
+function conditionsText(c, open) {
   const parts = [];
   if (open) parts.push(`${open} open finding${open > 1 ? 's' : ''}`);
-  if (st.counts.X2) parts.push(`${st.counts.X2} by next rig move`);
-  if (st.counts.X3) parts.push(`${st.counts.X3} at next maintenance`);
-  if (st.counts.X4) parts.push(`${st.counts.X4} by next Cat III`);
+  if (c.X2) parts.push(`${c.X2} by next rig move`);
+  if (c.X3) parts.push(`${c.X3} at next maintenance`);
+  if (c.X4) parts.push(`${c.X4} by next Cat III`);
   return parts.join(' · ');
 }
 

@@ -15,17 +15,17 @@ export function sealSVG(type = 'Cat III', year = '', company = 'VERISTIC MANUFAC
   const star = (x, y, s) => { let d = ''; for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5; const rr = i % 2 ? s * 0.42 : s; d += `${i ? 'L' : 'M'}${(x + rr * Math.cos(a)).toFixed(2)},${(y + rr * Math.sin(a)).toFixed(2)}`; } return `<path d="${d}Z" fill="${gold}"/>`; };
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" class="c-seal" role="img" aria-label="API RP 4G Category ${cat} seal">
   <defs>
-    <path id="sTop" d="M 34 100 A 66 66 0 0 1 166 100"/>
-    <path id="sBot" d="M 26 100 A 74 74 0 0 0 174 100"/>
+    <path id="sTop" d="M 37 100 A 63 63 0 0 1 163 100"/>
+    <path id="sBot" d="M 29 100 A 71 71 0 0 0 171 100"/>
   </defs>
   <path d="${rim}Z" fill="#fff" stroke="${navy}" stroke-width="1.6"/>
   <circle cx="100" cy="100" r="86" fill="none" stroke="${gold}" stroke-width="1"/>
   <circle cx="100" cy="100" r="84" fill="none" stroke="${navy}" stroke-width="2.4"/>
   <path d="${ticks}" stroke="${navy}" stroke-width="0.7"/>
   <circle cx="100" cy="100" r="76" fill="none" stroke="${navy}" stroke-width="0.8"/>
-  <text font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" letter-spacing="3.2" fill="${navy}" text-anchor="middle"><textPath href="#sTop" startOffset="50%">API RP 4G INSPECTION</textPath></text>
-  <text font-family="Georgia, 'Times New Roman', serif" font-size="9.5" font-weight="700" letter-spacing="2.4" fill="${navy}" text-anchor="middle" dominant-baseline="hanging"><textPath href="#sBot" startOffset="50%">${company}</textPath></text>
-  ${star(36, 103, 4.2)}${star(164, 103, 4.2)}
+  <text font-family="Georgia, 'Times New Roman', serif" font-size="10.5" font-weight="700" letter-spacing="2.8" fill="${navy}" text-anchor="middle"><textPath href="#sTop" startOffset="50%">API RP 4G INSPECTION</textPath></text>
+  <text font-family="Georgia, 'Times New Roman', serif" font-size="8.6" font-weight="700" letter-spacing="2" fill="${navy}" text-anchor="middle"><textPath href="#sBot" startOffset="50%">${company}</textPath></text>
+  ${star(31, 100, 3.6)}${star(169, 100, 3.6)}
   <circle cx="100" cy="100" r="52" fill="${navy}"/>
   <circle cx="100" cy="100" r="48" fill="none" stroke="${gold}" stroke-width="1.2"/>
   <circle cx="100" cy="100" r="45.5" fill="none" stroke="${gold}" stroke-width="0.5"/>

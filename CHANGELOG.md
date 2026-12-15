@@ -1,5 +1,25 @@
 # Changelog
 
+## v10 — 2026-12-15
+
+- **Vector logo.** The Veristic logo was traced to SVG (`assets/logo-full.svg`, `logo-white.svg`), so it's sharp
+  on the certificate, report and app at any size.
+- **Seal:** "VERISTIC MANUFACTURING" moved inside the inner ring, so it no longer touches the border.
+- **Report without a certificate.** Review has a new Certificate choice: **Issue certificate** or **Report only**.
+  Report only applies automatically while any X1 is open. A report-only report has no certificate page and no
+  "next due" date; it says the inspection remains due and that the report is for the owner's records and
+  repair planning.
+- **Repairs:**
+  - Tap any action/monitor item or finding on Review to **Mark repaired**, with an optional **repair photo**.
+  - The same works from the checklist (an X item's **Mark repaired** button) and from the findings list
+    (the Open/Repaired chip).
+  - Repaired items stop counting against the result, so repairing every X1 makes the certificate available.
+  - The report shows "Repaired (date)" on action items, and repair photos in the photo pages.
+- **Where checked inspections go.** Home now shows only **In progress**, **Ready for check**, **Coming due**
+  and **Records**. Checked inspections move to Records (status Complete); Records also lists "Ready for check".
+- **Sync back:** when another engineer checks one of your inspections, your phone picks up the signed copy
+  the next time Home opens online.
+
 ## v9 — 2026-12-14
 
 ### Profile, signatures and PE stamps

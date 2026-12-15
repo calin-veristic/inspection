@@ -2,7 +2,7 @@ import { CONFIG } from './config.js';
 import { db, kvGet, kvSet, persist } from './db.js';
 import {
   RATING_INFO, ISSUE, ACTION, MAST_POSITIONS, SUB_POSITIONS, INSPECTION_TYPES, AREAS, LOCATION_CHIPS,
-  newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems, dueDates,
+  newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems, dueDates, certIssued,
   reapplyDefaults, setSection, defaultSectionsOff,
 } from './model.js';
 import { savePhoto, saveBlob, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
@@ -43,7 +43,7 @@ const I = {
   img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/>',
   pen: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>', send: '<path d="M4 12l16-8-6 16-2-6z"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
 };
-const logoImg = (cls = '') => `<img src="assets/logo-white.png" alt="Veristic Manufacturing" class="logo-img on-dark ${cls}"><img src="assets/logo-full.png" alt="Veristic Manufacturing" class="logo-img on-light ${cls}">`;
+const logoImg = (cls = '') => `<img src="assets/logo-white.svg" alt="Veristic Manufacturing" class="logo-img on-dark ${cls}"><img src="assets/logo-full.svg" alt="Veristic Manufacturing" class="logo-img on-light ${cls}">`;
 const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 
 window.__rcMore = (o) => { S.openMore = o; };
@@ -226,10 +226,7 @@ async function renderHome() {
         <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>Cat III ${fmtDate(d.due)}${d.cat4 ? ` · Cat IV ${fmtDate(d.cat4)}` : ''}</small></span></button>`).join('')}</div>
     </section>` : ''}
 
-    ${done.length ? `<section><div class="row-head"><h2>Checked</h2>
-      <label class="btn ghost sm">${icon('up')} Import<input type="file" accept=".json,application/json" data-act="import" hidden></label></div>
-      <div class="cards">${done.map(insCard).join('')}</div></section>`
-    : `<p class="center"><label class="link sm">${icon('up')} Import a backup file<input type="file" accept=".json,application/json" data-act="import" hidden></label></p>`}
+    <p class="center"><label class="link sm">${icon('up')} Import a backup file<input type="file" accept=".json,application/json" data-act="import" hidden></label></p>
 
     <a class="card records-link" href="#/records">
       <div class="rl-icon">${icon('list')}</div>
@@ -256,6 +253,11 @@ async function loadShared() {
   if (S.role !== 'admin' || !navigator.onLine || !(await canShare())) return;
   let list; try { list = await listShared(); } catch (e) { return; }
   const local = new Map((await db.all('inspections')).map((i) => [i.id, i]));
+  // Sync back: an inspection of ours that another engineer has checked replaces our copy (photos are the same ids).
+  for (const m of list.filter((x) => x.status === 'checked' && local.has(x.id) && !local.get(x.id).review)) {
+    try { const sh = await fetchShared(m.id); if (sh.review) { await db.put('inspections', sh); local.set(sh.id, sh); toast(`Rig ${sh.rig.name} checked by ${sh.review.name} — moved to Records`, 5000); } } catch (e) { /* try again next time */ }
+  }
+  if (list.some((x) => x.status === 'checked')) { const el = $('#checks'); if (el) el.querySelectorAll('.ins-card').forEach((c) => { const id = (c.getAttribute('href') || '').split('/')[2]; if (local.get(id)?.review) c.remove(); }); }
   const ready = list.filter((m) => m.status === 'ready' && !(local.get(m.id)?.review));
   const el = $('#checks'); if (!el || !ready.length) return;
   const mine = el.querySelectorAll('.ins-card').length;
@@ -663,7 +665,8 @@ function itemHTML(part, it, force) {
     ${v && ISSUE.has(v) ? `<div class="issue">
       <input type="text" placeholder="${v === 'U' ? 'Why not inspectable?' : 'Describe the condition'}" value="${esc(ins.notes[key] || '')}" data-bind-note="${idx}">
       ${photoStrip(key, idx)}
-      ${ACTION.has(v) ? `<button class="link" data-act="finding-from" data-idx="${idx}">${icon('flag')} Log as finding</button>` : ''}
+      <div class="iss-acts">${ACTION.has(v) ? `<button class="link" data-act="finding-from" data-idx="${idx}">${icon('flag')} Log as finding</button>` : ''}
+      ${ACTION.has(v) ? `<button class="btn ${ins.repairs?.[key] ? 'ok-btn' : 'ghost'} sm" data-act="repair-item" data-key="${esc(key)}">${icon('check')} ${ins.repairs?.[key] ? `Repaired ${fmtDate(ins.repairs[key].date)}` : 'Mark repaired'}</button>` : ''}</div>
     </div>` : ''}
   </div>`;
 }
@@ -708,14 +711,14 @@ function findingsTab() {
       <div class="carry-btns"><button class="btn ghost" data-act="verify" data-i="${ins.carried.indexOf(f)}" data-v="Repaired">${icon('check')} Fixed</button><button class="btn ghost" data-act="verify" data-i="${ins.carried.indexOf(f)}" data-v="Damaged">Still there</button></div></div>`).join('')}
   </section>` : ''}
   <div class="row-head"><h2>Findings · ${ins.findings.length}</h2>${carried.length ? `<button class="btn primary" data-act="new-finding">${icon('plus')} Finding</button>` : ''}</div>
-  ${ins.findings.length ? ins.findings.map((f, i) => `<button class="card finding" data-act="edit-finding" data-id="${f.id}">
+  ${ins.findings.length ? ins.findings.map((f, i) => `<div class="card finding" role="button" tabindex="0" data-act="edit-finding" data-id="${f.id}">
       <div class="f-no">F-${i + 1}</div>
       <div class="f-body"><b>${esc(f.label || `${f.part || 'Component'} · ${f.damage || '—'}`)}</b>
         <span class="muted sm">${esc(f.location || 'No location')}</span>
         ${f.carriedFrom ? '<span class="tag hint">carried forward</span>' : ''}</div>
-      <div class="f-side"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">${f.status === 'Repaired' ? 'Fixed' : 'Open'}</span>
+      <div class="f-side"><button class="chip ${f.status === 'Repaired' ? 'ok' : 'x'} chip-btn2" data-act="repair-finding" data-id="${f.id}">${f.status === 'Repaired' ? `${icon('check')} Repaired` : 'Open · repair?'}</button>
         ${f.locationPhoto || (f.damagePhotos || [])[0] ? `<img class="f-thumb" data-src="${f.locationPhoto || f.damagePhotos[0]}" alt="">` : ''}</div>
-    </button>`).join('') : `<div class="empty big">${icon('flag')}<b>No findings yet</b><span>Tap <b>+ Finding</b> — it's three taps: what, where, photo.</span></div>`}`;
+    </div>`).join('') : `<div class="empty big">${icon('flag')}<b>No findings yet</b><span>Tap <b>+ Finding</b> — it's three taps: what, where, photo.</span></div>`}`;
 }
 
 // ----- Review tab -----
@@ -728,7 +731,7 @@ function reviewTab(st) {
   return `
   <section class="result t-${res.tone}">
     <small>Overall result</small><h2>${res.title}</h2><p>${esc(res.sub)}</p>
-    <div class="result-due">Next ${esc(ins.type === 'Cat IV' ? 'Cat III' : ins.type)} due <b>${fmtDate(nextDue(ins.date))}</b></div>
+    <div class="result-due">${certIssued(ins, res) ? `Next Cat III due <b>${fmtDate(nextDue(ins.date))}</b>` : 'No certificate — the inspection stays due'}</div>
   </section>
 
   ${unrated || pendingCarried || !ins.inspector ? `<section class="card warn"><h2>Before you finish</h2>
@@ -742,10 +745,18 @@ function reviewTab(st) {
     .map(([l, n, t]) => `<div class="tile t-${t}"><b>${n}</b><small>${l}</small></div>`).join('')}
   </section>
 
-  ${iss.filter((i) => i.rating !== 'U').length ? `<section class="card"><h2>Action &amp; monitor items</h2>
-    ${iss.filter((i) => i.rating !== 'U').sort((a, b) => a.rating.localeCompare(b.rating)).map((i) => `<div class="iss"><span class="chip t-${RATING_INFO[i.rating].tone}">${i.rating}</span>
-      <div><b>${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} · ${esc(i.item.label)}</b><span class="muted sm">${esc(i.note || RATING_INFO[i.rating].long)}</span></div></div>`).join('')}</section>` : ''}
-  ${open.length ? `<section class="card"><h2>Open findings</h2>${open.map((f) => `<div class="iss"><span class="chip x">Open</span><div><b>${esc(f.part)} · ${esc(f.damage)}</b><span class="muted sm">${esc(f.location || '')}</span></div></div>`).join('')}</section>` : ''}
+  ${iss.filter((i) => i.rating !== 'U').length ? `<section class="card"><h2>Action &amp; monitor items <small class="muted">tap to mark repaired</small></h2>
+    ${iss.filter((i) => i.rating !== 'U').sort((a, b) => a.rating.localeCompare(b.rating)).map((i) => { const rp = ins.repairs?.[i.key]; return `<button class="iss tap ${rp ? 'done' : ''}" data-act="repair-item" data-key="${esc(i.key)}"><span class="chip t-${RATING_INFO[i.rating].tone}">${i.rating}</span>
+      <div><b>${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} · ${esc(i.item.label)}</b><span class="muted sm">${esc(i.note || RATING_INFO[i.rating].long)}</span></div>
+      <span class="rp-state">${rp ? `${icon('check')} Repaired` : 'Open'}</span></button>`; }).join('')}</section>` : ''}
+  ${ins.findings.length ? `<section class="card"><h2>Findings <small class="muted">tap to mark repaired</small></h2>${ins.findings.map((f, n) => `<button class="iss tap ${f.status === 'Repaired' ? 'done' : ''}" data-act="repair-finding" data-id="${f.id}"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">F-${n + 1}</span><div><b>${esc(f.label || `${f.part} · ${f.damage}`)}</b><span class="muted sm">${esc(f.location || '')}</span></div><span class="rp-state">${f.status === 'Repaired' ? `${icon('check')} Repaired` : 'Open'}</span></button>`).join('')}</section>` : ''}
+
+  <section class="card">
+    <h2>Certificate</h2>
+    ${res.cert ? `<div class="seg">${[['issue', 'Issue certificate'], ['none', 'Report only']].map(([k, l]) => `<button class="${(ins.certMode || 'issue') === k ? 'on' : ''}" data-act="cert-mode" data-v="${k}">${l}</button>`).join('')}</div>
+      <p class="muted sm">${ins.certMode === 'none' ? 'The customer gets the report for their records and repair planning. No certificate, and no "next due" date — the inspection stays due.' : 'Report and certificate, with the next Cat III due date.'}</p>`
+    : `<p class="muted sm"><b>Report only.</b> A certificate can't be issued while X1 items are open. Mark them repaired here once fixed and the certificate becomes available.</p>`}
+  </section>
 
   ${signoffCard(ins)}
 
@@ -836,6 +847,7 @@ async function onPicked(input) {
     return;
   }
   const ids = []; for (const f of files) ids.push(await savePhoto(f, S.ins.id));
+  if (photoTarget.startsWith('repair|') && S.repairTarget) { S.repairTarget.add(ids); toast('Repair photo saved'); return; }
   if (photoTarget.startsWith('key|')) {
     const key = photoTarget.slice(4); S.ins.photos[key] = [...(S.ins.photos[key] || []), ...ids]; save(); refreshItem(key); drawDock();
   } else if (kind === 'item') {
@@ -865,6 +877,7 @@ async function markupLocation(f, redraw) {
 
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]'); if (!b || b.closest('.sheet, .qf-wrap')) return;
+  if (b.dataset.act === 'edit-finding' && e.target.closest('[data-act="repair-finding"]')) return;
   const act = b.dataset.act; const d = b.dataset;
   const ins = S.ins;
   switch (act) {
@@ -1011,6 +1024,9 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'draw-sig': S.drawSig = true; renderInspection(); break;
+    case 'cert-mode': ins.certMode = d.v; save(true); renderInspection(); break;
+    case 'repair-item': openRepair({ key: d.key }); break;
+    case 'repair-finding': openRepair({ fid: d.id }); break;
     case 'reopen':
       if (ins.review && !confirm('Reopening removes the engineer check. Continue?')) break;
       ins.status = 'draft'; delete ins.review; save(true); renderInspection(); break;
@@ -1183,6 +1199,45 @@ function findingFrom(key) {
   const sec = S.checklist[part].find((s) => s.groups.some((g) => g.items.includes(it)));
   openFinding({ id: uid(), _new: true, area: part === 'mast' ? 'Mast' : 'Substructure', location: `${part === 'mast' ? 'Mast' : 'Substructure'} ${sec.title.toLowerCase()} — ${it.label.toLowerCase()}`,
     notes: ins.notes[key] || '', status: 'Damaged', linked: key, damagePhotos: [...(ins.photos[key] || [])] });
+}
+
+// ---------- REPAIRS (checklist X items and findings) ----------
+function openRepair({ key, fid }) {
+  const ins = S.ins;
+  const f = fid ? ins.findings.find((x) => x.id === fid) : null;
+  const [part, ...r] = key ? key.split(':') : [];
+  const it = key ? findItem(part, r.join(':')) : null;
+  const isDone = () => (f ? f.status === 'Repaired' : !!ins.repairs?.[key]);
+  const photosOf = () => (f ? f.repairPhotos || [] : ins.repairs?.[key]?.photos || []);
+  const w = document.createElement('div'); w.className = 'qf-wrap';
+  const draw = () => {
+    w.innerHTML = `<div class="qf done" role="dialog"><div class="qf-head"><button class="iconbtn" data-r="close">${icon('x')}</button>
+      <div class="qf-title"><b>${f ? `Finding F-${ins.findings.indexOf(f) + 1}` : `${part === 'mast' ? 'Mast' : 'Sub'} ${esc(it.code)} · ${ins.ratings[key]}`}</b>
+      <div class="qf-q" style="margin:4px 0 0;font-size:19px">${esc(f ? (f.label || `${f.part} · ${f.damage}`) : it.label)}</div>
+      <span class="muted sm">${esc(f ? f.location || '' : ins.notes[key] || '')}</span></div></div>
+      <div class="qf-body"><div class="qf-inner">
+        <div class="qlbl">Repair photo <small>(optional)</small></div>
+        <div class="photos">${photosOf().map((p) => `<span class="thumb"><img data-src="${p}" alt=""></span>`).join('')}
+          <button class="thumb add big" data-r="photo">${icon('cam')}</button></div>
+      </div></div>
+      <div class="qf-foot">${isDone() ? `<button class="btn ghost qback" data-r="undo">Not repaired</button><button class="btn primary qnext" data-r="close">${icon('check')} Done</button>`
+      : `<button class="btn ghost qback" data-r="close">Cancel</button><button class="btn ok-btn qnext" data-r="done">${icon('check')} Mark repaired</button>`}</div></div>`;
+    hydrateThumbs(w);
+  };
+  const markDone = () => {
+    if (f) { f.status = 'Repaired'; f.repairedDate = today(); f.repairPhotos ||= []; }
+    else { ins.repairs ||= {}; ins.repairs[key] ||= { date: today(), photos: [] }; }
+  };
+  S.repairTarget = { add: (ids) => { markDone(); if (f) f.repairPhotos.push(...ids); else ins.repairs[key].photos.push(...ids); save(true); draw(); } };
+  document.body.appendChild(w); requestAnimationFrame(() => w.classList.add('in')); draw();
+  w.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-r]'); if (!b && e.target !== w) return;
+    const a = b ? b.dataset.r : 'close';
+    if (a === 'photo') { photoTarget = 'repair|x'; camInput.click(); return; }
+    if (a === 'done') { markDone(); save(true); buzz(); toast('Marked repaired'); }
+    if (a === 'undo') { if (f) { f.status = 'Damaged'; delete f.repairedDate; } else delete ins.repairs[key]; save(true); toast('Marked not repaired'); }
+    w.remove(); S.repairTarget = null; renderInspection();
+  });
 }
 
 // ---------- LOCATION FROM A LINK ----------
@@ -1485,7 +1540,7 @@ function pastInspection(id) {
 function recordRow(ins, source) {
   const st = stats(ins, S.checklist); const res = result(ins, st);
   const open = ins.findings.filter((f) => f.status !== 'Repaired').length;
-  const status = source === 'App' ? (ins.status === 'complete' ? 'Complete' : 'In Progress') : ins.status;
+  const status = source === 'App' ? (ins.review ? 'Complete' : ins.status === 'complete' ? 'Ready for check' : 'In Progress') : ins.status;
   return {
     id: ins.id, source, date: ins.date, rig: ins.rig.name, contractor: ins.rig.contractor, type: ins.type || '—',
     inspector: ins.inspector || '', status, findings: ins.findings.length, open,
@@ -1514,7 +1569,7 @@ async function renderRecords() {
     <div class="rec-filters ${cust ? 'two' : ''}">
       ${cust ? '' : sel('contractor', uniq('contractor'), 'Contractor')}
       ${sel('type', uniq('type'), 'Type')}
-      ${cust ? '' : sel('status', ['All', 'Complete', 'In Progress', 'Unknown'], 'Status')}
+      ${cust ? '' : sel('status', ['All', 'Complete', 'Ready for check', 'In Progress', 'Unknown'], 'Status')}
       ${sel('year', years, 'Year')}
     </div>
     <div class="rec-summary" id="recsum"></div>
