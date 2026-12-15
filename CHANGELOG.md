@@ -1,5 +1,47 @@
 # Changelog
 
+## v8 — 2026-12-14 · One-handed field UX
+
+### Findings: three taps
+- A big orange **+ Finding** button sits on every inspection screen, in thumb reach.
+- **What:** one tap picks component and damage together. The tiles are ordered by how often each came up
+  in the 970 past AppSheet findings: Bent flange, Cracked weld, Rope burn, Bent plate, Bowed beam, and so on.
+  "More…" shows the rest.
+- **Where:** chips instead of typing: Mast/Substructure/… → section → side → member → level/bay. The app
+  writes the location in the team's usual wording, e.g. "Mast upper section DS girt level 3". **The last
+  spot is pre-selected**, so the next finding nearby takes even fewer taps. Extra detail is optional.
+- **Photos:** two big buttons, Location (opens the marker) and Close-up, with Gallery as a fallback.
+  Notes and status are tucked under "Notes & status".
+- After saving: **Same damage, new spot** (for runs of rope burns or bent flanges), **Another finding**, or **Done**.
+- Carried-forward findings: big **Fixed** / **Still there** buttons.
+
+### Checklists: quick-rate dock
+- A dock above the tab bar shows the current item with big buttons: **OK** (largest, on the right, under
+  the thumb), N/A, U, M, X (X opens X1–X4). Tapping OK or N/A jumps to the next unrated item. The list
+  opens and scrolls along with it.
+- U, M or X rating: optional note, photo, and **Finding** buttons right in the dock.
+- **Section all OK**, Back, Skip, and a hide button. Tap any item in the list to rate it in the dock.
+- Switched-off sections are folded into one line at the bottom of the list ("4 sections switched off").
+
+### Starting an inspection
+- Home leads with **Start an inspection: Rig #**. Type the number and press go. In-progress inspections
+  show first, each with its own **+ Finding** button.
+- **Setup** is one compact rig card (series, specs, what was pre-filled) plus the two position choices.
+  Type, date, inspector, GPS and nameplates are pre-filled and folded away. **GPS is captured
+  automatically** when the inspection starts. Nameplate and drawing answers are copied from the rig's
+  last inspection.
+
+### New rig: type the number, that's it
+- The series comes from the rig number (157 → D-series). Mast and substructure specs are filled in with the
+  most common values of rigs in that series (loads, clear height, mast type, sheaves, manufacturers,
+  substructure type and height), and you can still edit them.
+- If the number is already on file, the app offers to inspect it instead.
+
+### Fixes
+- The Settings icon is now a proper cog, so it no longer looks like the sun (light/dark) icon.
+- Messages appear at the top of the screen so they never cover buttons.
+- The "To do" count updates as you rate.
+
 ## v7 — 2026-12-14
 
 ### Finding photos

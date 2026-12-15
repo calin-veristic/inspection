@@ -9,6 +9,7 @@ import { savePhoto, saveBlob, photoURL, exportPackage, importPackage, exportExce
 import { SERIES, MODIFIERS, ROCKET, defaultSeries, seriesOf as rigSeries, seriesLabel } from './presets.js';
 import { openMarkup, renderMarked } from './markup.js';
 import { setBundleConfig, getConfig, saveConfig, ping, sendInspection, cacheStats, clearCache } from './appsheet.js';
+import { initFinding, openFinding } from './finding.js';
 import { renderReport } from './report.js';
 import { unlockSaved, unlock, signOut } from './crypto.js';
 
@@ -38,7 +39,7 @@ const I = {
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="7" rx="1"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  gear: '<path d="M10.3 3h3.4l.5 2.4 1.7.9 2.3-.9 1.7 2.9-1.8 1.6v2l1.8 1.6-1.7 2.9-2.3-.9-1.7.9-.5 2.6h-3.4l-.5-2.6-1.7-.9-2.3.9-1.7-2.9L5.6 13v-2L3.8 9.3l1.7-2.9 2.3.9 1.7-.9z"/><circle cx="12" cy="12" r="2.8"/>',
   img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/>',
   pen: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>', send: '<path d="M4 12l16-8-6 16-2-6z"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
 };
@@ -63,6 +64,9 @@ async function start(data) {
   Object.assign(S, { role, customer: data.contractor || null, displayName: data.displayName || '',
     checklist: data.checklist, rigs: [...data.rigs, ...userRigs], history: data.history, damage: data.damage, past: data.past, pastCache: {} });
   setBundleConfig(data.appsheet);
+  initFinding({ S, icon, esc, save, toast, buzz, uid, hydrateThumbs, viewPhoto, markupLocation,
+    pick: (target, camera) => { photoTarget = target; const inp = camera ? camInput : fileInput; inp.multiple = !camera && !target.endsWith(':loc'); inp.click(); },
+    refresh: () => { if (S.tab === 'findings' || S.tab === 'setup') renderInspection(); else { rerenderChrome(); drawDock(); } } });
   document.body.classList.toggle('customer', role === 'customer');
   persist();
   route();
@@ -183,39 +187,52 @@ function save(now = false) {
 // ---------- HOME ----------
 async function renderHome() {
   const list = (await db.all('inspections')).sort((a, b) => b.updated - a.updated);
-  const due = dueList().slice(0, 6);
+  const open = list.filter((i) => i.status !== 'complete');
+  const done = list.filter((i) => i.status === 'complete');
+  const due = dueList().slice(0, 5);
   app.innerHTML = `${topbar('<button class="btn ghost sm" id="install" hidden data-act="install">Install app</button>')}
   <main class="wrap home">
-    <section class="hero">
-      <div>
-        <div class="eyebrow">${CONFIG.standard} · Category III</div>
-        <h1>Structure inspections</h1>
-        <p class="muted">Pick a rig and the checklist fills itself in from the rig's specs and last inspection. Works with no signal.</p>
-      </div>
-      <a class="btn primary xl" href="#/new">${icon('plus')} New inspection</a>
+    ${open.length ? `<section class="cont">${open.map((i) => `<div class="card cont-card">
+        <a class="cont-main" href="#/i/${i.id}/${S.lastTab?.[i.id] || 'findings'}"><small>Continue</small><b>Rig ${esc(i.rig.name)}</b>
+          <span class="muted sm">${esc(i.rig.contractor)} · ${fmtDate(i.date)} · ${i.findings.length} finding${i.findings.length === 1 ? '' : 's'} · ${stats(i, S.checklist).pct}% rated</span></a>
+        <button class="btn primary cont-add" data-act="quick-finding" data-id="${i.id}">${icon('plus')} Finding</button></div>`).join('')}</section>` : ''}
+
+    <section class="quickstart card">
+      <label for="rigno"><b>Start an inspection</b><span class="muted sm">Type the rig number — everything else fills in.</span></label>
+      <div class="qs-row"><input id="rigno" inputmode="numeric" placeholder="Rig #" autocomplete="off" enterkeyhint="go"><button class="btn primary" data-act="rigno-go">${icon('next')}</button></div>
+      <div id="rigno-hits" class="qs-hits"></div>
+      <a class="link sm" href="#/new">Browse all rigs</a>
     </section>
+
+    ${due.length ? `<section>
+      <div class="row-head"><h2>Coming due</h2></div>
+      <div class="due">${due.map((d) => `<button class="due-row ${d.days < 0 ? 'over' : d.days < 90 ? 'soon' : ''}" data-act="start-rig" data-rig="${esc(d.rig.id)}">
+        <span><b>Rig ${esc(d.rig.name)}</b><small>${esc(d.rig.contractor)} · ${esc(seriesLabel(rigSeries(d.rig)))}</small></span>
+        <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>${fmtDate(d.due)}</small></span></button>`).join('')}</div>
+    </section>` : ''}
+
+    ${done.length ? `<section><div class="row-head"><h2>Finished on this device</h2>
+      <label class="btn ghost sm">${icon('up')} Import<input type="file" accept=".json,application/json" data-act="import" hidden></label></div>
+      <div class="cards">${done.map(insCard).join('')}</div></section>`
+    : `<p class="center"><label class="link sm">${icon('up')} Import a backup file<input type="file" accept=".json,application/json" data-act="import" hidden></label></p>`}
 
     <a class="card records-link" href="#/records">
       <div class="rl-icon">${icon('list')}</div>
-      <div><b>Inspection records</b><span class="muted sm">${S.past.filter((p) => p.status === 'Complete').length} completed inspections on file · search, filter and reprint reports</span></div>
+      <div><b>Inspection records</b><span class="muted sm">${S.past.filter((p) => p.status === 'Complete').length} completed inspections · search and reprint</span></div>
       ${icon('next')}
     </a>
-
-    <section>
-      <div class="row-head"><h2>Your inspections</h2>
-        <label class="btn ghost sm">${icon('up')} Import<input type="file" accept=".json,application/json" data-act="import" hidden></label></div>
-      ${list.length ? `<div class="cards">${list.map(insCard).join('')}</div>` : `<div class="empty">No inspections on this device yet. Start one above — everything saves automatically as you go.</div>`}
-    </section>
-
-    <section>
-      <div class="row-head"><h2>Coming due</h2><span class="muted sm">From last recorded Cat III + ${CONFIG.inspectionIntervalMonths} months</span></div>
-      <div class="due">${due.map((d) => `<button class="due-row ${d.days < 0 ? 'over' : d.days < 90 ? 'soon' : ''}" data-act="start-rig" data-rig="${esc(d.rig.id)}">
-        <span><b>Rig ${esc(d.rig.name)}</b><small>${esc(d.rig.contractor)}</small></span>
-        <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>${fmtDate(d.due)}</small></span></button>`).join('')}</div>
-    </section>
   </main>`;
   netPill();
   if (deferredInstall) $('#install').hidden = false;
+  const inp = $('#rigno');
+  const hits = () => {
+    const q = inp.value.trim().replace(/^rig\s*/i, '');
+    const m = q ? S.rigs.filter((r) => String(r.name).toLowerCase() === q.toLowerCase() || String(r.name).toLowerCase().startsWith(q.toLowerCase())).slice(0, 4) : [];
+    $('#rigno-hits').innerHTML = !q ? '' : m.map((r) => `<button class="qs-hit" data-act="start-rig" data-rig="${esc(r.id)}"><b>Rig ${esc(r.name)}</b><span>${esc(r.contractor)} · ${esc(seriesLabel(rigSeries(r)))}</span>${icon('next')}</button>`).join('')
+      + (m.some((r) => String(r.name).toLowerCase() === q.toLowerCase()) ? '' : `<button class="qs-hit new" data-act="add-rig-no" data-v="${esc(q)}"><b>New rig ${esc(q)}</b><span>Add it — specs filled in for you</span>${icon('plus')}</button>`);
+  };
+  inp.addEventListener('input', hits);
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#rigno-hits .qs-hit')?.click(); } });
 }
 
 function insCard(ins) {
@@ -276,7 +293,9 @@ async function startRig(rigId) {
   const rig = S.rigs.find((r) => r.id === rigId);
   const ins = newInspection({ rig, hist: S.history[rigId], checklist: S.checklist, inspector: await kvGet('inspector', '') });
   await db.put('inspections', ins);
-  S.ins = ins; S.openSec = {};
+  S.ins = ins; S.openSec = {}; S.dockKey = null;
+  // grab the location quietly; the inspector never has to think about it
+  if (navigator.geolocation) navigator.geolocation.getCurrentPosition((p) => { if (S.ins?.id === ins.id && !S.ins.gps) { S.ins.gps = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; save(); } }, () => {}, { enableHighAccuracy: true, timeout: 30000 });
   const n = Object.keys(ins.auto).length;
   go(`#/i/${ins.id}/setup`);
   setTimeout(() => toast(`${seriesLabel(rigSeries(rig))}: ${ins.sectionsOff.length} sections off · ${n} items pre-set to N/A${ins.carried.length ? ` · ${ins.carried.length} open findings carried forward` : ''}`, 4600), 300);
@@ -304,21 +323,64 @@ function fieldInput(f, v, attrs) {
   }
   return `<label class="field"><span>${label}</span><input type="${type}" ${type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(v ?? '')}" ${attrs(k)}></label>`;
 }
+// Typical specs for a rig of the same series (most common value of each field among existing rigs).
+function rigTemplate(contractor, series) {
+  const pool = S.rigs.filter((r) => rigSeries(r) === series && (series !== 'Conventional' || r.contractor === contractor));
+  const t = {}; const src = pool.length;
+  for (const [k] of RIG_FIELDS) {
+    if (['contractor', 'name', 'series', 'modifier', 'mastSerial', 'subSerial', 'mastDate', 'subDate'].includes(k)) continue;
+    const c = {}; pool.forEach((r) => { const v = r[k]; if (v !== null && v !== undefined && v !== '') c[v] = (c[v] || 0) + 1; });
+    const best = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
+    if (best) t[k] = typeof pool.find((r) => r[k] !== null && r[k] !== '' && r[k] !== undefined)[k] === 'number' ? Number(best[0]) : best[0];
+  }
+  return { t, src };
+}
 function renderAddRig() {
+  const pre = S.newRigNo || ''; S.newRigNo = '';
+  const contractors = [...new Set(S.rigs.map((r) => r.contractor))].sort((a, b) => (a === 'Cactus Drilling' ? -1 : b === 'Cactus Drilling' ? 1 : a.localeCompare(b)));
+  const rig = { contractor: 'Cactus Drilling', name: pre };
   app.innerHTML = `${topbar()}<main class="wrap">
-    <a class="back" href="#/new">${icon('back')} Pick a rig</a>
-    <h1 class="page-title">Add a rig</h1>
-    <p class="muted sm">Leave Series blank and it's worked out from the rig number (Cactus 136–172 and 400s are Rocket rigs; everything else is Conventional).</p>
-    <form id="rigform" class="card form-grid">${RIG_FIELDS.map((f) => fieldInput(f, '', (k) => `name="${k}" ${k === 'contractor' || k === 'name' ? 'required' : ''}`)).join('')}
-      <button class="btn primary block span2" type="submit">Save rig and start inspection</button></form></main>`;
+    <a class="back" href="#/">${icon('back')} Home</a>
+    <h1 class="page-title">New rig</h1>
+    <section class="card">
+      <label class="field"><span>Rig number</span><input id="nr-name" inputmode="numeric" value="${esc(pre)}" placeholder="e.g. 157" autocomplete="off"></label>
+      <div class="field"><span>Contractor</span><div class="chips multi" id="nr-con">${contractors.map((c) => `<button type="button" class="chip-btn ${c === rig.contractor ? 'on' : ''}" data-v="${esc(c)}">${esc(c.replace(/ (Drilling|Company).*$/, ''))}</button>`).join('')}
+        <button type="button" class="chip-btn" data-v="__other">Other…</button></div>
+        <input id="nr-con-other" type="text" placeholder="Contractor name" hidden></div>
+      <div id="nr-guess" class="nr-guess"></div>
+    </section>
+    <details class="card nr-specs"><summary><b>Specs</b> <span class="muted sm" id="nr-src"></span></summary><div class="form-grid" id="nr-form"></div></details>
+    <div class="sticky-cta"><button class="btn primary block xl" id="nr-go" disabled>Start inspection ${icon('next')}</button></div>
+  </main>`;
   netPill();
-  $('#rigform').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target); const rig = { id: uid() };
-    for (const [k, , type] of RIG_FIELDS) { const v = fd.get(k); rig[k] = type === 'number' ? (v === '' ? null : Number(v)) : (v || ''); }
-    if (!rig.series) rig.series = defaultSeries(rig);
-    await db.put('rigs', rig); S.rigs.push(rig);
-    startRig(rig.id);
+  const fill = () => {
+    rig.name = $('#nr-name').value.trim();
+    const series = rig.seriesPicked || defaultSeries(rig);
+    const { t, src } = rigTemplate(rig.contractor, series);
+    const dup = rig.name && S.rigs.find((r) => r.contractor === rig.contractor && String(r.name) === rig.name);
+    $('#nr-guess').innerHTML = !rig.name ? '<p class="muted sm">Type the number and pick the contractor. Series, mast and substructure specs are filled in from rigs of the same series.</p>'
+      : dup ? `<div class="banner">${icon('check')}<div><b>Rig ${esc(rig.name)} is already on file</b><span>${esc(seriesLabel(rigSeries(dup)))} · ${esc(dup.mastSerial || '')}</span></div></div>
+        <button class="btn primary block" data-act="start-rig" data-rig="${esc(dup.id)}">Inspect Rig ${esc(rig.name)} ${icon('next')}</button>`
+      : `<div class="field"><span>Series <small class="muted">${rig.seriesPicked ? '' : '(from the rig number)'}</small></span><div class="chips multi" id="nr-ser">${SERIES.map((x) => `<button type="button" class="chip-btn ${x === series ? 'on' : ''}" data-v="${x}">${esc(seriesLabel(x))}</button>`).join('')}</div></div>`;
+    $('#nr-src').textContent = src ? `filled in from ${src} ${seriesLabel(series)} rig${src > 1 ? 's' : ''} — check if you can` : 'no similar rigs on file — fill in what you know';
+    Object.assign(rig, t, { series }); rig.modifier = rig.modifier || '';
+    $('#nr-form').innerHTML = RIG_FIELDS.filter(([k]) => !['contractor', 'name', 'series'].includes(k)).map((f) => fieldInput(f, rig[f[0]], (k) => `data-nr="${k}" data-type="${f[2]}"`)).join('');
+    $('#nr-go').disabled = !rig.name || !!dup;
+  };
+  fill();
+  $('#nr-name').addEventListener('input', fill);
+  $('main').addEventListener('click', (e) => {
+    const c = e.target.closest('#nr-con .chip-btn');
+    if (c) { if (c.dataset.v === '__other') { $('#nr-con-other').hidden = false; $('#nr-con-other').focus(); rig.contractor = ''; } else { rig.contractor = c.dataset.v; $('#nr-con-other').hidden = true; }
+      $$('#nr-con .chip-btn').forEach((x) => x.classList.toggle('on', x === c)); fill(); return; }
+    const sb = e.target.closest('#nr-ser .chip-btn'); if (sb) { rig.seriesPicked = sb.dataset.v; fill(); }
+  });
+  $('#nr-con-other').addEventListener('input', (e) => { rig.contractor = e.target.value.trim(); fill(); });
+  $('#nr-form').addEventListener('input', (e) => { const k = e.target.dataset.nr; if (!k) return; const v = e.target.value; rig[k] = e.target.dataset.type === 'number' ? (v === '' ? null : Number(v)) : v; });
+  $('#nr-go').addEventListener('click', async () => {
+    const r = { id: uid() }; for (const [k] of RIG_FIELDS) r[k] = rig[k] ?? (RIG_FIELDS.find((f) => f[0] === k)[2] === 'number' ? null : '');
+    r.series = rig.seriesPicked || rig.series; r.contractor = rig.contractor || 'Unknown';
+    await db.put('rigs', r); S.rigs.push(r); startRig(r.id);
   });
 }
 
@@ -337,7 +399,9 @@ function renderInspection() {
     <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
   </header>
   <nav class="tabs">${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
-  <main class="wrap ins-main" id="tabbody">${body(st)}</main>`;
+  <main class="wrap ins-main ${S.tab === 'mast' || S.tab === 'sub' ? 'has-dock' : ''}" id="tabbody">${body(st)}</main>
+  ${S.tab === 'mast' || S.tab === 'sub' ? '<div id="dock"></div>' : S.tab !== 'review' ? `<button class="fab big" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>` : ''}`;
+  S.lastTab = { ...(S.lastTab || {}), [ins.id]: S.tab };
   afterTab();
 }
 
@@ -355,6 +419,8 @@ function rerenderChrome() {
   // refresh progress ring and tab badges without touching the tab body (keeps scroll position)
   const st = stats(S.ins, S.checklist); const r = 20, c = 2 * Math.PI * r;
   const ring = $('.ring'); if (ring) { $('.ring-fg', ring).style.strokeDashoffset = c * (1 - st.pct / 100); $('span', ring).textContent = `${st.pct}%`; }
+  const todoBtn = $('[data-act="filter"][data-v="todo"]');
+  if (todoBtn && (S.tab === 'mast' || S.tab === 'sub')) todoBtn.textContent = `To do · ${dockOrder(S.tab).filter((k) => !S.ins.ratings[k]).length}`;
   $$('.tabs a').forEach((a, i) => { const em = $('em', a); const html = tabBadge(TABS[i][0], st); if (em) em.outerHTML = html || ''; else if (html) a.insertAdjacentHTML('beforeend', html); });
   return st;
 }
@@ -371,59 +437,57 @@ function yesno(path, label, value) {
 function setupTab() {
   const ins = S.ins; const r = ins.rig; const c = ins.conditions;
   const sheaves = (q, d) => (q != null ? `${q} × ${d ?? '?'}″` : '—');
-  const nAuto = Object.keys(ins.auto).filter((k) => ins.ratings[k] === 'NA').length;
+  const off = (ins.sectionsOff || []).length;
+  const unset = [c.mastPosition, c.subPosition].filter((x) => !x).length;
   return `
-  ${ins.previous ? `<div class="banner">${icon('check')}<div><b>Pre-filled from the last ${esc(ins.previous.type)} on ${fmtDate(ins.previous.date)}</b>
-    <span>${nAuto} items set to N/A · ${Object.keys(ins.hints).length} items flagged last time · ${ins.carried.length} open findings to verify</span></div></div>`
-    : `<div class="banner">${icon('check')}<div><b>No previous inspection on file</b><span>${nAuto} items set to N/A from the rig's specs and fleet history. Check them as you go.</span></div></div>`}
-
-  <section class="card">
-    <div class="card-head"><h2>Rig</h2><button class="btn ghost sm" data-act="edit-rig">${S.editRig ? 'Done' : 'Edit specs'}</button></div>
-    ${S.editRig ? `<div class="form-grid">${RIG_FIELDS.map((f) => fieldInput(f, r[f[0]], (k) => `data-bind="rig.${k}" data-type="${f[2]}"`)).join('')}</div>` : `
+  <section class="card rig-sum">
+    <div class="rs-top"><div><b>Rig ${esc(r.name)}</b><span class="muted sm">${esc(r.contractor)}</span></div>
+      <span class="schip lg">${esc(seriesLabel(rigSeries(r)))}${r.modifier ? ` · ${esc(r.modifier)}` : ''}</span></div>
+    <div class="rs-line muted sm">${[r.mastType, r.clearHeight ? `${r.clearHeight} ft` : '', r.hookLoad ? `${r.hookLoad} kip` : '', r.subType].filter(Boolean).map(esc).join(' · ') || 'Specs not recorded'}</div>
+    ${ins.previous ? `<div class="rs-line sm">${icon('check')} Filled in from the ${esc(ins.previous.type)} on ${fmtDate(ins.previous.date)}${ins.carried.length ? ` · <b>${ins.carried.length} open finding${ins.carried.length > 1 ? 's' : ''}</b> to check` : ''}</div>` : ''}
+    <div class="rs-btns">
+      <button class="btn ghost sm" data-act="toggle" data-v="showSpecs">${S.showSpecs ? 'Hide specs' : 'Specs'}</button>
+      <button class="btn ghost sm" data-act="toggle" data-v="showSections">${off} section${off === 1 ? '' : 's'} off · change</button>
+    </div>
+    ${S.showSpecs ? (S.editRig ? `<div class="form-grid">${RIG_FIELDS.map((f) => fieldInput(f, r[f[0]], (k) => `data-bind="rig.${k}" data-type="${f[2]}"`)).join('')}</div><button class="btn ghost sm" data-act="edit-rig">Done</button>` : `
     <div class="specs">
-      <div class="span2"><small>Rig type</small><b>${esc(seriesLabel(rigSeries(r)))}${r.modifier ? ` · ${esc(r.modifier)}` : ''}${r.series ? '' : ' <span class="muted sm">(from rig number)</span>'}</b></div>
       <div><small>Mast S/N</small><b class="mono">${esc(r.mastSerial || '—')}</b></div>
       <div><small>Substructure S/N</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
-      <div><small>Mast</small><b>${esc([r.mastType, r.clearHeight ? `${r.clearHeight} ft clear` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
-      <div><small>Substructure</small><b>${esc([r.subType, r.subHeight ? `${r.subHeight} ft` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
+      <div><small>Loads (hook / rotary / setback)</small><b>${r.hookLoad ?? '—'} / ${r.rotaryLoad ?? '—'} / ${r.setbackLoad ?? '—'} kip</b></div>
+      <div><small>Crown sheaves</small><b>${sheaves(r.mainSheaveQty, r.mainSheaveDia)} · fast ${sheaves(r.fastSheaveQty, r.fastSheaveDia)} · dead ${sheaves(r.deadSheaveQty, r.deadSheaveDia)}</b></div>
       <div><small>Mast mfr.</small><b>${esc(r.mastMfr || '—')}${r.mastDate ? ` · ${r.mastDate.slice(0, 4)}` : ''}</b></div>
       <div><small>Sub mfr.</small><b>${esc(r.subMfr || '—')}${r.subDate ? ` · ${r.subDate.slice(0, 4)}` : ''}</b></div>
-      <div class="span2"><small>Crown sheaves</small><b>Main ${sheaves(r.mainSheaveQty, r.mainSheaveDia)} · Fast ${sheaves(r.fastSheaveQty, r.fastSheaveDia)} · Dead ${sheaves(r.deadSheaveQty, r.deadSheaveDia)}</b></div>
-    </div>
-    <div class="loads">
-      <div><small>Hook load</small><b>${r.hookLoad ?? '—'}</b><i>kip</i></div>
-      <div><small>Rotary</small><b>${r.rotaryLoad ?? '—'}</b><i>kip</i></div>
-      <div><small>Setback</small><b>${r.setbackLoad ?? '—'}</b><i>kip</i></div>
-    </div>`}
+    </div><button class="btn ghost sm" data-act="edit-rig">Edit specs</button>`) : ''}
   </section>
 
-  <section class="card">
-    <h2>Inspection</h2>
-    <div class="field"><span>Type</span>${seg('type', INSPECTION_TYPES, ins.type)}</div>
-    <div class="form-grid">
-      <label class="field"><span>Date</span><input type="date" value="${esc(ins.date)}" data-bind="date"></label>
-      <label class="field"><span>Inspector</span><input type="text" value="${esc(ins.inspector)}" data-bind="inspector" placeholder="Your name" autocomplete="name"></label>
-    </div>
-    <div class="gps"><div>${icon('pin')}<span>${ins.gps ? `<b class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</b><small>±${Math.round(ins.gps.acc)} m</small>` : '<span class="muted">Location not captured</span>'}</span></div>
-      <button class="btn ghost sm" data-act="gps">${ins.gps ? 'Recapture' : 'Capture GPS'}</button></div>
-  </section>
-
-  ${sectionsCard()}
+  ${S.showSections ? sectionsCard() : ''}
 
   <section class="card">
-    <h2>Conditions</h2>
     <div class="field"><span>Mast position</span>${seg('conditions.mastPosition', MAST_POSITIONS, c.mastPosition)}</div>
     <div class="field"><span>Substructure position</span>${seg('conditions.subPosition', SUB_POSITIONS, c.subPosition)}</div>
-    <div class="yn-grid">
-      ${yesno('conditions.mastNameplate', 'Mast nameplate present', c.mastNameplate)}
-      ${yesno('conditions.subNameplate', 'Substructure nameplate present', c.subNameplate)}
-      ${yesno('conditions.mastCompNums', 'Mast component numbers present', c.mastCompNums)}
-      ${yesno('conditions.subCompNums', 'Sub component numbers present', c.subCompNums)}
-      ${yesno('conditions.mastDrawings', 'Mast drawings used', c.mastDrawings)}
-      ${yesno('conditions.subDrawings', 'Sub assembly drawings used', c.subDrawings)}
-    </div>
+    <details class="more" ${S.openMore ? 'open' : ''}><summary>Type, date, inspector, GPS, nameplates <span class="muted sm">${esc(ins.type)} · ${fmtDate(ins.date)} · ${esc(ins.inspector || 'no name')} · ${ins.gps ? 'GPS ✓' : 'no GPS'}</span></summary>
+      <div class="field"><span>Type</span>${seg('type', INSPECTION_TYPES, ins.type)}</div>
+      <div class="form-grid">
+        <label class="field"><span>Date</span><input type="date" value="${esc(ins.date)}" data-bind="date"></label>
+        <label class="field"><span>Inspector</span><input type="text" value="${esc(ins.inspector)}" data-bind="inspector" placeholder="Your name" autocomplete="name"></label>
+      </div>
+      <div class="gps"><div>${icon('pin')}<span>${ins.gps ? `<b class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</b><small>±${Math.round(ins.gps.acc)} m</small>` : '<span class="muted">Location not captured</span>'}</span></div>
+        <button class="btn ghost sm" data-act="gps">${ins.gps ? 'Recapture' : 'Capture GPS'}</button></div>
+      <div class="yn-grid">
+        ${yesno('conditions.mastNameplate', 'Mast nameplate present', c.mastNameplate)}
+        ${yesno('conditions.subNameplate', 'Substructure nameplate present', c.subNameplate)}
+        ${yesno('conditions.mastCompNums', 'Mast component numbers present', c.mastCompNums)}
+        ${yesno('conditions.subCompNums', 'Sub component numbers present', c.subCompNums)}
+        ${yesno('conditions.mastDrawings', 'Mast drawings used', c.mastDrawings)}
+        ${yesno('conditions.subDrawings', 'Sub assembly drawings used', c.subDrawings)}
+      </div>
+    </details>
   </section>
-  <a class="btn primary block xl" href="#/i/${ins.id}/mast">Start mast checklist ${icon('next')}</a>`;
+  ${unset ? '' : ''}
+  <div class="setup-go">
+    <a class="btn primary block xl" href="#/i/${ins.id}/mast">${icon('mast')} Mast checklist</a>
+    <a class="btn ghost block" href="#/i/${ins.id}/findings">${icon('flag')} Findings${ins.carried.filter((f) => !f.verify).length ? ` · ${ins.carried.filter((f) => !f.verify).length} to verify` : ''}</a>
+  </div>`;
 }
 
 function sectionsCard() {
@@ -437,7 +501,7 @@ function sectionsCard() {
   }).join('');
   return `<section class="card">
     <div class="card-head"><h2>Sections</h2>${changed ? `<button class="btn ghost sm" data-act="sec-defaults">Reset to ${esc(seriesLabel(ser))} defaults</button>` : ''}</div>
-    <p class="muted sm">${off.size} section${off.size === 1 ? '' : 's'} off for this ${esc(seriesLabel(ser))} rig${ROCKET.has(ser) ? '' : ' (conventional rigs start with everything on — switch off what this rig doesn’t have)'}. Tap any section to switch it on or off; switched-off sections are recorded as N/A.</p>
+    <p class="muted sm">Tap to switch a section on or off. Off sections are recorded as N/A.${ROCKET.has(ser) ? '' : ' Conventional rigs start with everything on.'}</p>
     <h3 class="grp">Mast</h3><div class="sec-chips">${chips('mast')}</div>
     <h3 class="grp">Substructure</h3><div class="sec-chips">${chips('sub')}</div>
   </section>`;
@@ -447,16 +511,17 @@ function sectionsCard() {
 function checklistTab(part) {
   const st = stats(S.ins, S.checklist);
   S.itemIndex = [];
-  const secs = S.checklist[part];
+  const offIds = new Set(S.ins.sectionsOff || []);
+  const secs = S.checklist[part].filter((sec) => !offIds.has(`${part}:${sec.no}`));
+  const offSecs = S.checklist[part].filter((sec) => offIds.has(`${part}:${sec.no}`));
   let todo = 0; for (const s of secs) todo += st.bySection[s.id].total - st.bySection[s.id].done;
   return `
   <div class="filters">
     <div class="seg sm">${[['all', 'All'], ['todo', `To do · ${todo}`], ['issues', 'Issues']].map(([k, l]) => `<button class="${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${l}</button>`).join('')}</div>
-    <button class="btn ghost sm" data-act="expand-all" data-part="${part}">${secs.every((s) => S.openSec[s.id]) ? 'Collapse all' : 'Expand all'}</button>
   </div>
-  <div class="legend">${['OK', 'NA', 'U', 'M'].map((k) => `<span><i class="dot ${RATING_INFO[k].tone}"></i>${RATING_INFO[k].label} ${RATING_INFO[k].long.toLowerCase()}</span>`).join('')}<span><i class="dot x"></i>X repair (pick priority)</span></div>
   ${secs.map((sec) => sectionCard(part, sec, st.bySection[sec.id])).join('')}
-  <button class="fab" data-act="next-unrated" data-part="${part}">${icon('next')} Next unrated</button>`;
+  ${offSecs.length ? `<details class="off-list"><summary>${offSecs.length} section${offSecs.length > 1 ? 's' : ''} switched off for this rig</summary>
+    ${offSecs.map((sec) => `<div class="off-row"><span><b>${esc(sec.no)}</b> ${esc(sec.title)}</span><button class="btn ghost sm" data-act="sec-switch" data-part="${part}" data-no="${esc(sec.no)}">Switch on</button></div>`).join('')}</details>` : ''}`;
 }
 
 function sectionCard(part, sec, s) {
@@ -506,7 +571,7 @@ function itemHTML(part, it, force) {
   const hint = ins.hints[key];
   const xOpen = S.xOpen[key] || (isX && false);
   return `<div class="item ${v ? `rated t-${RATING_INFO[v].tone}` : ''}" id="it-${idx}" data-idx="${idx}">
-    <div class="item-head"><span class="code">${esc(it.code)}</span><span class="lbl">${esc(it.label)}</span>
+    <div class="item-head" data-act="focus-item" data-idx="${idx}"><span class="code">${esc(it.code)}</span><span class="lbl">${esc(it.label)}</span>
       ${auto ? `<span class="tag auto" title="${esc(ins.auto[key])}">auto N/A</span>` : ''}
       ${hint ? `<span class="tag hint t-${RATING_INFO[hint].tone}" title="Rating on last inspection">last: ${hint}</span>` : ''}</div>
     <div class="rates">
@@ -557,100 +622,19 @@ function findingsTab() {
   const ins = S.ins;
   const carried = ins.carried.filter((f) => !f.verify);
   return `
-  ${carried.length ? `<section class="card carried"><h2>Open from last inspection <span class="muted sm">(${fmtDate(ins.previous?.date)})</span></h2>
-    <p class="muted sm">Check each one and record what you found.</p>
+  ${carried.length ? `<section class="card carried"><h2>Still open from ${fmtDate(ins.previous?.date)}</h2>
     ${carried.map((f) => `<div class="carry"><div><b>${esc(f.part || 'Component')} · ${esc(f.damage || '')}</b><span class="muted sm">${esc(f.notes || 'No location recorded')}</span></div>
-      <div class="seg sm"><button data-act="verify" data-id="${esc(f.id)}" data-v="Repaired">Repaired</button><button data-act="verify" data-id="${esc(f.id)}" data-v="Damaged">Still damaged</button></div></div>`).join('')}
+      <div class="carry-btns"><button class="btn ghost" data-act="verify" data-id="${esc(f.id)}" data-v="Repaired">${icon('check')} Fixed</button><button class="btn ghost" data-act="verify" data-id="${esc(f.id)}" data-v="Damaged">Still there</button></div></div>`).join('')}
   </section>` : ''}
-  <div class="row-head"><h2>Findings · ${ins.findings.length}</h2><button class="btn primary" data-act="new-finding">${icon('plus')} Add finding</button></div>
+  <div class="row-head"><h2>Findings · ${ins.findings.length}</h2></div>
   ${ins.findings.length ? ins.findings.map((f, i) => `<button class="card finding" data-act="edit-finding" data-id="${f.id}">
       <div class="f-no">F-${i + 1}</div>
-      <div class="f-body"><b>${esc(f.part || 'Component')} · ${esc(f.damage || '—')}</b>
-        <span class="muted sm">${esc([f.area, f.location].filter(Boolean).join(' · ') || 'No location')}</span>
+      <div class="f-body"><b>${esc(f.label || `${f.part || 'Component'} · ${f.damage || '—'}`)}</b>
+        <span class="muted sm">${esc(f.location || 'No location')}</span>
         ${f.carriedFrom ? '<span class="tag hint">carried forward</span>' : ''}</div>
-      <div class="f-side"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">${esc(f.status)}</span>
+      <div class="f-side"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">${f.status === 'Repaired' ? 'Fixed' : 'Open'}</span>
         ${f.locationPhoto || (f.damagePhotos || [])[0] ? `<img class="f-thumb" data-src="${f.locationPhoto || f.damagePhotos[0]}" alt="">` : ''}</div>
-    </button>`).join('') : '<div class="empty">No findings yet. Log damaged components here, or use “Log as finding” on any X-rated checklist item.</div>'}`;
-}
-
-function findingSheet(f) {
-  const parts = Object.keys(S.damage);
-  const dmg = f.part ? S.damage[f.part] || [] : [];
-  const sheet = document.createElement('div');
-  sheet.className = 'sheet-wrap';
-  sheet.innerHTML = `<div class="sheet" role="dialog" aria-label="Finding">
-    <div class="sheet-head"><h2>${f._new ? 'New finding' : 'Edit finding'}</h2><button class="iconbtn" data-sact="close" aria-label="Close">${icon('x')}</button></div>
-    <div class="sheet-body">
-      <div class="field"><span>Area</span><div class="chips multi">${AREAS.map((a) => `<button type="button" class="chip-btn ${f.area === a ? 'on' : ''}" data-sact="area" data-v="${a}">${a}</button>`).join('')}</div></div>
-      <div class="field"><span>Component</span><div class="chips multi">${parts.map((p) => `<button type="button" class="chip-btn ${f.part === p ? 'on' : ''}" data-sact="part" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>
-      <div class="field"><span>Damage</span><div class="chips multi" id="dmgchips">${dmg.map((d) => `<button type="button" class="chip-btn ${f.damage === d ? 'on' : ''}" data-sact="damage" data-v="${esc(d)}">${esc(d)}</button>`).join('') || '<span class="muted sm">Pick a component first</span>'}</div></div>
-      <div class="field"><span>Location</span><input type="text" id="f-loc" value="${esc(f.location || '')}" placeholder="e.g. Upper section, DS, girt level 3">
-        <div class="chips scroll small">${LOCATION_CHIPS.map((c) => `<button type="button" class="chip-btn" data-sact="loc" data-v="${c}">+ ${c.trim()}</button>`).join('')}</div></div>
-      <label class="field"><span>Notes</span><textarea id="f-notes" rows="3" placeholder="Size, extent, recommended repair">${esc(f.notes || '')}</textarea></label>
-      <div class="field"><span>Location photo <small class="muted">wide shot · mark where the damage is · optional</small></span><div class="pslot" id="f-ph-loc"></div></div>
-      <div class="field"><span>Damage photo <small class="muted">close-up · optional</small></span><div class="pslot" id="f-ph-damagePhotos"></div></div>
-      <div class="field"><span>Status</span><div class="seg"><button type="button" class="${f.status !== 'Repaired' ? 'on no' : ''}" data-sact="status" data-v="Damaged">Damaged</button><button type="button" class="${f.status === 'Repaired' ? 'on yes' : ''}" data-sact="status" data-v="Repaired">Repaired</button></div></div>
-      <div class="field" ${f.status === 'Repaired' ? '' : 'hidden'} id="f-rp-wrap"><span>Repair photo <small class="muted">optional</small></span><div class="pslot" id="f-ph-repairPhotos"></div></div>
-      ${f.linked ? `<div class="muted sm">Linked to checklist item ${esc(f.linked.split(':').slice(1).join(':'))}</div>` : ''}
-    </div>
-    <div class="sheet-foot">${f._new ? '' : `<button class="btn ghost danger" data-sact="delete">${icon('trash')} Delete</button>`}<button class="btn primary grow" data-sact="save">Save finding</button></div>
-  </div>`;
-  document.body.appendChild(sheet);
-  requestAnimationFrame(() => sheet.classList.add('in'));
-  const pick = (slot) => `<div class="pick"><button type="button" class="btn ghost sm" data-sact="photo" data-slot="${slot}" data-src="camera">${icon('cam')} Camera</button>
-    <button type="button" class="btn ghost sm" data-sact="photo" data-slot="${slot}" data-src="gallery">${icon('img')} Gallery</button></div>`;
-  const drawPhotos = () => {
-    const loc = $('#f-ph-loc', sheet);
-    loc.innerHTML = f.locationPhoto
-      ? `<div class="pshot"><button type="button" class="pimg" data-sact="view" data-id="${f.locationPhoto}"><img data-src="${f.locationPhoto}" alt="Location photo"></button>
-          <div class="pbtns">${String(f.locationPhoto).startsWith('remote:') ? '' : `<button type="button" class="btn ghost sm" data-sact="markup">${icon('pen')} ${f.locationMarks?.length ? 'Edit marks' : 'Mark up'}</button>`}
-          <button type="button" class="btn ghost sm" data-sact="photo" data-slot="loc" data-src="camera">${icon('cam')} Retake</button>
-          <button type="button" class="btn ghost sm" data-sact="photo" data-slot="loc" data-src="gallery">${icon('img')} Replace</button>
-          <button type="button" class="btn ghost sm danger" data-sact="rm-photo" data-slot="loc">${icon('trash')}</button></div></div>`
-      : pick('loc');
-    for (const field of ['damagePhotos', 'repairPhotos']) {
-      const ids = f[field] || [];
-      $(`#f-ph-${field}`, sheet).innerHTML = `${ids.length ? `<div class="photos">${ids.map((p) => `<span class="thumb"><img data-src="${p}" alt=""><button type="button" class="tx" data-sact="rm-photo" data-slot="${field}" data-id="${p}" aria-label="Remove photo">${icon('x')}</button></span>`).join('')}</div>` : ''}${pick(field)}`;
-    }
-    hydrateThumbs(sheet);
-  };
-  S.sheetFinding = { f, drawPhotos, sheet };
-  drawPhotos();
-  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); S.sheetFinding = null; };
-  sheet.addEventListener('click', (e) => {
-    if (e.target === sheet) return close();
-    const b = e.target.closest('[data-sact]'); if (!b) return;
-    const a = b.dataset.sact; const v = b.dataset.v;
-    if (a === 'close') return close();
-    if (a === 'photo') { photoTarget = `finding:${b.dataset.slot}`; (b.dataset.src === 'camera' ? camInput : fileInput).multiple = b.dataset.slot !== 'loc'; (b.dataset.src === 'camera' ? camInput : fileInput).click(); return; }
-    if (a === 'markup') { markupLocation(f, drawPhotos); return; }
-    if (a === 'view') { viewPhoto(b.dataset.id, null); return; }
-    if (a === 'rm-photo') {
-      if (b.dataset.slot === 'loc') { f.locationPhoto = null; f.locationOriginal = null; f.locationMarks = []; }
-      else f[b.dataset.slot] = (f[b.dataset.slot] || []).filter((x) => x !== b.dataset.id);
-      drawPhotos(); return;
-    }
-    if (a === 'area' || a === 'part' || a === 'damage' || a === 'status') {
-      f[a] = v;
-      $$(`[data-sact="${a}"]`, sheet).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
-      if (a === 'status') { $$('[data-sact="status"]', sheet).forEach((x) => { x.classList.remove('yes', 'no'); if (x.dataset.v === v) x.classList.add(v === 'Repaired' ? 'yes' : 'no'); }); $('#f-rp-wrap', sheet).hidden = v !== 'Repaired'; }
-      if (a === 'part') {
-        f.damage = '';
-        $('#dmgchips', sheet).innerHTML = (S.damage[v] || []).map((d) => `<button type="button" class="chip-btn" data-sact="damage" data-v="${esc(d)}">${esc(d)}</button>`).join('');
-      }
-      buzz(); return;
-    }
-    if (a === 'loc') { const inp = $('#f-loc', sheet); inp.value = (inp.value ? `${inp.value.replace(/[,\s]+$/, '')}, ` : '') + v.trim() + (v.endsWith(' ') ? ' ' : ''); inp.focus(); return; }
-    if (a === 'delete') { if (confirm('Delete this finding?')) { S.ins.findings = S.ins.findings.filter((x) => x.id !== f.id); save(true); close(); renderInspection(); } return; }
-    if (a === 'save') {
-      f.location = $('#f-loc', sheet).value.trim(); f.notes = $('#f-notes', sheet).value.trim();
-      f.status = f.status || 'Damaged';
-      const isNew = f._new; delete f._new;
-      if (isNew) S.ins.findings.push(f); else S.ins.findings = S.ins.findings.map((x) => (x.id === f.id ? f : x));
-      save(true); close(); toast(isNew ? 'Finding added' : 'Finding updated');
-      if (S.tab === 'findings') renderInspection();
-    }
-  });
+    </button>`).join('') : `<div class="empty big">${icon('flag')}<b>No findings yet</b><span>Tap <b>+ Finding</b> — it's three taps: what, where, photo.</span></div>`}`;
 }
 
 // ----- Review tab -----
@@ -721,6 +705,7 @@ function setupSignature() {
 // ---------- after render ----------
 function afterTab() {
   hydrateThumbs(app);
+  if (S.tab === 'mast' || S.tab === 'sub') drawDock();
   if (S.tab === 'review') setupSignature();
 }
 async function hydrateThumbs(root) {
@@ -752,7 +737,9 @@ async function onPicked(input) {
     return;
   }
   const ids = []; for (const f of files) ids.push(await savePhoto(f, S.ins.id));
-  if (kind === 'item') {
+  if (photoTarget.startsWith('key|')) {
+    const key = photoTarget.slice(4); S.ins.photos[key] = [...(S.ins.photos[key] || []), ...ids]; save(); refreshItem(key); drawDock();
+  } else if (kind === 'item') {
     const key = S.itemIndex[+a]; S.ins.photos[key] = [...(S.ins.photos[key] || []), ...ids]; save(); rerenderItem(+a);
   } else if (kind === 'finding' && S.sheetFinding) {
     const f = S.sheetFinding.f; f[a] = [...(f[a] || []), ...ids]; S.sheetFinding.drawPhotos();
@@ -778,7 +765,7 @@ async function markupLocation(f, redraw) {
 }
 
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-act]'); if (!b || b.closest('.sheet') && !['add-photo'].includes(b.dataset.act)) return;
+  const b = e.target.closest('[data-act]'); if (!b || b.closest('.sheet, .qf-wrap')) return;
   const act = b.dataset.act; const d = b.dataset;
   const ins = S.ins;
   switch (act) {
@@ -847,8 +834,9 @@ document.addEventListener('click', async (e) => {
       ins.ratings[key] = ins.ratings[key] === d.v && !d.v.startsWith('X') ? undefined : d.v;
       if (ins.ratings[key] === undefined) delete ins.ratings[key];
       if (d.v.startsWith('X')) S.xOpen[key] = false;
+      delete ins.auto[key];
       buzz(); save(); rerenderItem(+d.idx);
-      if (d.v === 'OK' || d.v === 'NA') autoAdvance(+d.idx);
+      if (key === S.dockKey && (d.v === 'OK' || d.v === 'NA')) dockMove(1, true); else drawDock();
       break;
     }
     case 'xopen': { const key = S.itemIndex[+d.idx]; S.xOpen[key] = !S.xOpen[key]; rerenderItem(+d.idx); break; }
@@ -858,6 +846,20 @@ document.addEventListener('click', async (e) => {
       save(); buzz(); renderInspection(); toast(`${n} items marked OK`); break;
     }
     case 'next-unrated': nextUnrated(d.part); break;
+    case 'toggle': S[d.v] = !S[d.v]; renderInspection(); break;
+    case 'quick-finding': go(`#/i/${d.id}/findings`); setTimeout(() => openFinding({ id: uid(), _new: true, status: 'Damaged', damagePhotos: [] }), 150); break;
+    case 'rigno-go': $('#rigno-hits .qs-hit')?.click(); break;
+    case 'add-rig-no': S.newRigNo = d.v; go('#/add-rig'); break;
+    case 'dock-rate': dockRate(d.v); break;
+    case 'dock-x': S.dockX = !S.dockX; drawDock(); break;
+    case 'dock-skip': dockMove(1, true); break;
+    case 'dock-prev': dockMove(-1, false); break;
+    case 'dock-rest': dockRest(); break;
+    case 'dock-hide': S.dockHidden = true; drawDock(); break;
+    case 'dock-show': S.dockHidden = false; drawDock(); break;
+    case 'dock-photo': photoTarget = `key|${S.dockKey}`; camInput.click(); break;
+    case 'dock-finding': findingFrom(S.dockKey); break;
+    case 'focus-item': S.dockKey = S.itemIndex[+d.idx]; S.dockHidden = false; drawDock(); break;
     case 'goto-unrated': {
       for (const part of ['mast', 'sub']) for (const s of S.checklist[part]) for (const g of s.groups) for (const it of g.items) {
         if (it.kind === 'rate' && !ins.ratings[`${part}:${it.key}`]) { S.filter = 'todo'; go(`#/i/${ins.id}/${part}`); setTimeout(() => nextUnrated(part), 60); return; }
@@ -866,15 +868,9 @@ document.addEventListener('click', async (e) => {
     }
     case 'add-photo': photoTarget = d.target; fileInput.click(); break;
     case 'view-photo': viewPhoto(d.photo, S.itemIndex[+d.keyIdx]); break;
-    case 'finding-from': {
-      const key = S.itemIndex[+d.idx]; const [part, ...r] = key.split(':'); const it = findItem(part, r.join(':'));
-      const sec = S.checklist[part].find((s) => s.groups.some((g) => g.items.includes(it)));
-      findingSheet({ id: uid(), _new: true, area: part === 'mast' ? 'Mast' : 'Substructure', location: `${sec.title} — ${it.label}`,
-        notes: ins.notes[key] || '', status: 'Damaged', linked: key, damagePhotos: [...(ins.photos[key] || [])] });
-      break;
-    }
-    case 'new-finding': findingSheet({ id: uid(), _new: true, status: 'Damaged', damagePhotos: [] }); break;
-    case 'edit-finding': findingSheet(JSON.parse(JSON.stringify(ins.findings.find((f) => f.id === d.id)))); break;
+    case 'finding-from': findingFrom(S.itemIndex[+d.idx]); break;
+    case 'new-finding': openFinding({ id: uid(), _new: true, status: 'Damaged', damagePhotos: [] }); break;
+    case 'edit-finding': openFinding(JSON.parse(JSON.stringify(ins.findings.find((f) => f.id === d.id)))); break;
     case 'verify': {
       const f = ins.carried.find((x) => x.id === d.id); f.verify = d.v;
       ins.findings.push({ id: uid(), carriedFrom: f.id, part: f.part, damage: f.damage, location: f.notes || '', notes: `Carried forward from ${fmtDate(ins.previous?.date)}.`, status: d.v, damagePhotos: [] });
@@ -911,7 +907,8 @@ document.addEventListener('input', (e) => {
       toast(`Now ${seriesLabel(rigSeries(S.ins.rig))}: defaults re-applied · ${n} items N/A (your ratings kept)`, 4200);
     }
     save();
-  } else if (t.dataset.bindNote !== undefined) { S.ins.notes[S.itemIndex[+t.dataset.bindNote]] = t.value; save(); }
+  } else if (t.dataset.dockNote !== undefined) { S.ins.notes[S.dockKey] = t.value; save(); }
+  else if (t.dataset.bindNote !== undefined) { S.ins.notes[S.itemIndex[+t.dataset.bindNote]] = t.value; save(); }
   else if (t.dataset.bindText !== undefined) { S.ins.text[S.itemIndex[+t.dataset.bindText]] = t.value; save(); }
 });
 
@@ -946,6 +943,109 @@ async function viewPhoto(id, key) {
     if (a === 'del' && key) { S.ins.photos[key] = (S.ins.photos[key] || []).filter((p) => p !== id); await db.del('photos', id); save(); rerenderItem(S.itemIndex.indexOf(key)); }
     if (a || e.target === w) w.remove();
   });
+}
+
+// ---------- QUICK-RATE DOCK (checklist, one thumb) ----------
+function dockOrder(part) {
+  const off = new Set(S.ins.sectionsOff || []); const out = [];
+  for (const sec of S.checklist[part]) { if (off.has(`${part}:${sec.no}`)) continue; for (const g of sec.groups) for (const it of g.items) if (it.kind === 'rate') out.push(`${part}:${it.key}`); }
+  return out;
+}
+const secOf = (part, key) => S.checklist[part].find((s) => s.groups.some((g) => g.items.some((it) => `${part}:${it.key}` === key)));
+
+function drawDock() {
+  const el = $('#dock'); if (!el || !S.ins) return;
+  const part = S.tab; const ins = S.ins;
+  if (S.dockHidden) { el.innerHTML = `<button class="dock-pill" data-act="dock-show">${icon('up')} Quick rate</button><button class="fab big" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>`; return; }
+  const order = dockOrder(part);
+  let key = S.dockKey && order.includes(S.dockKey) ? S.dockKey : order.find((k) => !ins.ratings[k]);
+  $$('.item.cur').forEach((x) => x.classList.remove('cur'));
+  if (!key) {
+    el.innerHTML = `<div class="dock all-done"><div class="dk-done">${icon('check')}<b>All ${part === 'mast' ? 'mast' : 'substructure'} items rated</b></div>
+      <div class="dk-rates"><button class="dk-f" data-act="new-finding">${icon('plus')}<span>Finding</span></button>
+      <a class="btn primary grow" href="#/i/${ins.id}/${part === 'mast' ? 'sub' : 'review'}">${part === 'mast' ? 'Substructure' : 'Review'} ${icon('next')}</a></div></div>`;
+    return;
+  }
+  S.dockKey = key;
+  const sec = secOf(part, key); const it = findItem(part, key.slice(part.length + 1));
+  const v = ins.ratings[key]; const issue = v && ISSUE.has(v); const hint = ins.hints[key];
+  const left = order.filter((k) => !ins.ratings[k]).length;
+  const secLeft = sec.groups.flatMap((g) => g.items).filter((x) => x.kind === 'rate' && !ins.ratings[`${part}:${x.key}`]).length;
+  const grp = sec.groups.find((g) => g.items.includes(it))?.title;
+  const r = (k, cls = '') => `<button class="dk-r ${RATING_INFO[k].tone} ${v === k ? 'on' : ''} ${cls}" data-act="dock-rate" data-v="${k}">${RATING_INFO[k].label}</button>`;
+  el.innerHTML = `<div class="dock">
+    <div class="dk-item">
+      <div class="dk-meta"><span>${esc(sec.no)} · ${esc(sec.title)}${grp ? ` · ${esc(grp)}` : ''}</span><span>${left} left</span></div>
+      <div class="dk-label"><span class="code">${esc(it.code)}</span><b>${esc(it.label)}</b>${hint ? `<span class="tag hint t-${RATING_INFO[hint].tone}">last: ${hint}</span>` : ''}${v ? `<span class="chip t-${RATING_INFO[v].tone}">${v}</span>` : ''}</div>
+    </div>
+    ${S.dockX ? `<div class="dk-x">${['X1', 'X2', 'X3', 'X4'].map((k) => `<button class="xb ${RATING_INFO[k].tone} ${v === k ? 'on' : ''}" data-act="dock-rate" data-v="${k}"><b>${k}</b><small>${RATING_INFO[k].long.replace('Repair ', '')}</small></button>`).join('')}</div>` : ''}
+    ${issue ? `<div class="dk-issue"><input type="text" data-dock-note placeholder="${v === 'U' ? 'Why not inspectable? (optional)' : 'What did you see? (optional)'}" value="${esc(ins.notes[key] || '')}">
+      <button class="iconbtn" data-act="dock-photo" aria-label="Photo">${icon('cam')}${(ins.photos[key] || []).length ? `<em>${ins.photos[key].length}</em>` : ''}</button>
+      ${ACTION.has(v) ? `<button class="btn ghost sm" data-act="dock-finding">${icon('flag')} Finding</button>` : ''}</div>` : ''}
+    <div class="dk-rates">
+      <button class="dk-f" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>
+      ${r('NA')}${r('U')}${r('M')}
+      <button class="dk-r x ${v && v.startsWith('X') ? 'on' : ''}" data-act="dock-x">${v && v.startsWith('X') ? v : 'X'}</button>
+      ${r('OK', 'ok-big')}
+    </div>
+    <div class="dk-sub"><button data-act="dock-prev">${icon('back')} Back</button>${secLeft > 1 ? `<button data-act="dock-rest">Section all OK (${secLeft})</button>` : ''}<button data-act="dock-skip">${issue ? 'Next' : 'Skip'} ${icon('next')}</button><button data-act="dock-hide" aria-label="Hide">${icon('chev')}</button></div>
+  </div>`;
+  reveal(part, key);
+}
+
+function reveal(part, key) {
+  const sec = secOf(part, key);
+  if (!S.openSec[sec.id]) {
+    S.openSec[sec.id] = true; const st = stats(S.ins, S.checklist); const el = $(`#sec-${sec.id}`);
+    if (el) { el.outerHTML = sectionCard(part, sec, st.bySection[sec.id]); hydrateThumbs($(`#sec-${sec.id}`)); }
+  }
+  const idx = S.itemIndex.indexOf(key); const el = idx >= 0 && $(`#it-${idx}`);
+  if (el) {
+    el.classList.add('cur');
+    const r = el.getBoundingClientRect(); const dock = $('#dock .dock'); const bottom = dock ? dock.getBoundingClientRect().top : window.innerHeight;
+    if (r.top < 70 || r.bottom > bottom - 10) window.scrollBy({ top: r.top - (bottom - 70) / 2 + 20, behavior: 'smooth' });
+  }
+}
+
+function refreshItem(key) {
+  const idx = S.itemIndex.indexOf(key);
+  if (idx >= 0 && $(`#it-${idx}`)) rerenderItem(idx); else rerenderChrome();
+}
+
+function dockRate(v) {
+  const key = S.dockKey; if (!key) return;
+  const ins = S.ins;
+  if (ins.ratings[key] === v && !v.startsWith('X')) { delete ins.ratings[key]; } else ins.ratings[key] = v;
+  delete ins.auto[key];
+  S.dockX = false; buzz(); save(); refreshItem(key);
+  if (v === 'OK' || v === 'NA') dockMove(1, true); else drawDock();
+}
+
+function dockMove(dir, unratedOnly) {
+  if (S.dockKey) refreshItem(S.dockKey);   // show any note typed in the dock on the list item too
+  const order = dockOrder(S.tab); let i = order.indexOf(S.dockKey);
+  for (let n = 0; n < order.length; n++) {
+    i = (i + dir + order.length) % order.length;
+    if (!unratedOnly || !S.ins.ratings[order[i]]) { S.dockKey = order[i]; break; }
+  }
+  if (unratedOnly && order.every((k) => S.ins.ratings[k])) S.dockKey = null;
+  S.dockX = false; drawDock();
+}
+
+function dockRest() {
+  const part = S.tab; const sec = secOf(part, S.dockKey); let n = 0;
+  for (const g of sec.groups) for (const it of g.items) { const k = `${part}:${it.key}`; if (it.kind === 'rate' && !S.ins.ratings[k]) { S.ins.ratings[k] = 'OK'; n++; } }
+  save(); buzz();
+  const st = stats(S.ins, S.checklist); const el = $(`#sec-${sec.id}`);
+  if (el) { el.outerHTML = sectionCard(part, sec, st.bySection[sec.id]); hydrateThumbs($(`#sec-${sec.id}`)); }
+  rerenderChrome(); toast(`${n} items marked OK`); dockMove(1, true);
+}
+
+function findingFrom(key) {
+  const ins = S.ins; const [part, ...r] = key.split(':'); const it = findItem(part, r.join(':'));
+  const sec = S.checklist[part].find((s) => s.groups.some((g) => g.items.includes(it)));
+  openFinding({ id: uid(), _new: true, area: part === 'mast' ? 'Mast' : 'Substructure', location: `${part === 'mast' ? 'Mast' : 'Substructure'} ${sec.title.toLowerCase()} — ${it.label.toLowerCase()}`,
+    notes: ins.notes[key] || '', status: 'Damaged', linked: key, damagePhotos: [...(ins.photos[key] || [])] });
 }
 
 // ---------- APPSHEET ----------

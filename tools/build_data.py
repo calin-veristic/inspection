@@ -229,6 +229,11 @@ for iid, ins in inspections.items():
         'mast': mast_r.get(iid, {}), 'sub': sub_r.get(iid, {}),
         'openFindings': [f for f in findings_by_insp.get(iid, []) if f['status'] != 'Repaired'],
         'mastPosition': ins['Mast Position'], 'subPosition': ins['Substructure Position'],
+        'conditions': {k: (v if isinstance(v, bool) else None) for k, v in (
+            ('mastNameplate', ins.get('Mast Nameplate')), ('mastCompNums', ins.get('Component Numbers Present')),
+            ('mastDrawings', ins.get('Mast Drawings Used in Inspection')), ('subNameplate', ins.get('Substructure Nameplate on Structure')),
+            ('subCompNums', ins.get('Substructure Component Numbers Present')), ('subDrawingAvail', ins.get('Substructure Drawing Available')),
+            ('subDrawings', ins.get('Substructure Assembly Drawings Used in Inspection')))},
     }
 
 # fleet-wide N/A rate (used for rigs with no history)

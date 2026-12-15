@@ -114,6 +114,7 @@ export function newInspection({ rig, hist, checklist, inspector }) {
       mastPosition: hist?.mastPosition || '', subPosition: hist?.subPosition || '',
       mastNameplate: null, mastCompNums: null, mastDrawings: null,
       subNameplate: null, subCompNums: null, subDrawingAvail: null, subDrawings: null,
+      ...Object.fromEntries(Object.entries(hist?.conditions || {}).filter(([, v]) => v !== null)),  // same as last time
     },
     ratings, auto, hints, sectionsOff, notes: {}, text: {}, photos: {},
     _hist: hist ? { date: hist.date, mast: hist.mast, sub: hist.sub } : null,

@@ -1,10 +1,10 @@
 // Service worker: caches the whole app on first visit so it runs with no signal.
 // Bump VERSION whenever you change any file, so devices pick up the update.
-const VERSION = 'rigcheck-v7';
+const VERSION = 'rigcheck-v8';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/config.js', 'js/db.js', 'js/model.js', 'js/io.js', 'js/report.js', 'js/crypto.js',
-  'js/presets.js', 'js/markup.js', 'js/appsheet.js',
+  'js/presets.js', 'js/markup.js', 'js/appsheet.js', 'js/finding.js', 'js/findlib.js',
   'vendor/xlsx.mini.min.js',
   'assets/logo-full.png', 'assets/logo-white.png', 'assets/favicon.png', 'assets/seal.svg', 'assets/photo-placeholder.svg',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png',
