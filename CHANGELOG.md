@@ -1,5 +1,59 @@
 # Changelog
 
+## v9 — 2026-12-14
+
+### Profile, signatures and PE stamps
+- **Settings → Profile** holds your name, PE license no., email, an uploaded **signature** image and an
+  uploaded **PE stamp** image. A white background is made transparent automatically.
+- Your name fills the inspector field on new inspections. When you finish, your signature, stamp and
+  license go on the report and certificate. You can still draw a signature instead.
+- The stamp is printed over the signature on the report sign-off page and on the certificate.
+
+### Engineer check
+- **Statuses:** In progress → **Ready for check** → **Checked**. Home has a "Ready for check" list.
+- **Finish — ready for check** shares the inspection (JSON + photos) through the AppSheet script, so
+  another engineer sees it on their Home screen. They open it and tap **Check & sign**, which adds their
+  name, license, signature and stamp as *Checked & approved by* / *Engineer of record*.
+- **Reopen for edits** removes the check, after a warning.
+
+### Cat III / Cat IV
+- Cat III is due every 2 years and Cat IV every 10 years. A Cat IV also counts as a Cat III.
+- Next Cat IV due shows on the report, certificate, Home "Coming due" and the customer tracker when a
+  Cat IV is on file; it's left out when there isn't one.
+
+### Certificate seal
+- New formal seal with a scalloped rim, fine tick ring, lettered bands (API RP 4G INSPECTION /
+  VERISTIC MANUFACTURING), gold rules and the category in Roman numerals with the year.
+
+### One-handed fixes
+- Mark-up editor: **Save is now a big button at the bottom**.
+- **Left-handed mode** (Settings) moves OK, Next, Save, + Finding and similar buttons to the left thumb.
+- Checklist dock: after rating U, M or X, **OK is dimmed and a big "Next item" appears under it**.
+  Tapping OK still rates OK and moves on.
+
+### Inspections
+- **Starting a rig that already has an inspection open asks:** Resume, Start new, or, with more than one
+  open, **Merge**. When merging, issues win over OK, the more urgent X wins, OK wins over N/A, and
+  findings, photos and notes are combined.
+- Fixed: tapping the last carried-forward finding could hit the + Finding button instead. The button now
+  steps aside while carried findings are being checked, and each one is tracked by its position in the list.
+- Fixed: leaving a screen right after a tap could lose that last change.
+
+### Location
+- **Paste a Google Maps link** (short `maps.app.goo.gl` links included) or plain coordinates in Setup.
+  Short links are resolved by the script.
+- The county is looked up automatically when online.
+- The report shows a small map zoomed out to county level, with a pin (© OpenStreetMap contributors).
+
+### AppSheet
+- **Checklist issue photos are sent** to the free "Pictures" columns of the comments section (mast 18b–d,
+  sub 14.0/14.d/14.e), with a legend in that section's comments. All of them are uploaded. They're also in
+  the report under **Checklist photos**, with the item name, rating and note.
+- **ID safety:** IDs come from the secure random generator. Before the first send, the script checks
+  every ID against the sheet and picks new ones for any that are already taken.
+- Script additions: `idsExist`, `putIns`/`listIns`/`getIns` (engineer check), `place` (map links, county).
+  This needs a new deployment version and one more "Allow"; see apps-script/SETUP.md.
+
 ## v8 — 2026-12-14 · One-handed field UX
 
 ### Findings: three taps

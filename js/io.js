@@ -42,7 +42,11 @@ export async function photoURL(id) {
   if (urlCache.has(id)) return urlCache.get(id);
   let blob;
   if (String(id).startsWith('remote:')) { blob = await remotePhoto(id.slice(7)); if (!blob) return PLACEHOLDER; }
-  else { const p = await db.get('photos', id); if (!p) return ''; blob = p.blob; }
+  else {
+    const p = await db.get('photos', id);
+    if (p) blob = p.blob;
+    else { blob = await remotePhoto(`RigCheck_Images/${id}.jpg`, id); if (!blob) return PLACEHOLDER; }   // photo of a shared inspection
+  }
   const u = URL.createObjectURL(blob);
   urlCache.set(id, u);
   return u;

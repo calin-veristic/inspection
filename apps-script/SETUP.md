@@ -30,8 +30,17 @@ AppSheet email (used for the Inspector column), **Save & test connection**. It s
 *Connected to API RP 4G 02 - TEST (TEST)*.
 
 Then on any inspection: **Review → Send to AppSheet (TEST)**. Check the TEST sheet: new rows in
-Inspections, Mast Inspection, Substructure Inspection and Findings, photos in *RigCheck TEST photos*.
+Inspections, Mast Inspection, Substructure Inspection and Findings. Photos land in the sub-folders of
+*RigCheck TEST photos* (`Findings_Images`, `Mast Inspection_Images`, …), the same layout AppSheet uses.
+Shared inspections for the engineer check live in `RigCheck_Inspections` and `RigCheck_Images` there too.
 Sending the same inspection again replaces its rows (matched by ID); deleted findings are removed.
+
+## Updating the script (after a RigCheck update)
+
+When a new `Code.gs` comes with an update: paste it over the old one, save, then
+**Deploy → Manage deployments → ✏️ (edit) → Version: New version → Deploy**. The URL stays the same.
+v9 adds two permissions (reading map links and looking up the county), so Google asks you to
+**Allow** once more — run any function (e.g. `setup`) from the editor to trigger that.
 
 ## 4. Past AppSheet photos (when the folder is shared)
 

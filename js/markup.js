@@ -58,7 +58,7 @@ export async function openMarkup(blob, startMarks = []) {
   let tool = 'circle'; let color = COLORS[0]; let cur = null;
   const w = document.createElement('div'); w.className = 'markup';
   w.innerHTML = `
-    <div class="mk-top"><button class="btn ghost sm" data-mk="cancel">Cancel</button><b>Mark the damage</b><button class="btn primary sm" data-mk="save">Save</button></div>
+    <p class="mk-hint">Drag on the photo to circle or point at the damage.</p>
     <div class="mk-stage"><canvas></canvas></div>
     <div class="mk-tools">
       <div class="seg">${TOOLS.map(([k, l]) => `<button data-tool="${k}" class="${k === tool ? 'on' : ''}">${svg(k)}<span>${l}</span></button>`).join('')}</div>
@@ -66,7 +66,7 @@ export async function openMarkup(blob, startMarks = []) {
       <button class="btn ghost sm" data-mk="undo">${svg('undo')} Undo</button>
       <button class="btn ghost sm" data-mk="clear">Clear</button>
     </div>
-    <p class="mk-hint">Drag on the photo to draw. Circle or point to where the damage is.</p>`;
+    <div class="mk-foot"><button class="btn ghost mk-cancel" data-mk="cancel">Cancel</button><button class="btn primary mk-save" data-mk="save">Save</button></div>`;
   document.body.appendChild(w);
   const cv = w.querySelector('canvas'); const ctx = cv.getContext('2d'); const stage = w.querySelector('.mk-stage');
   const fit = () => {

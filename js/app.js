@@ -2,13 +2,13 @@ import { CONFIG } from './config.js';
 import { db, kvGet, kvSet, persist } from './db.js';
 import {
   RATING_INFO, ISSUE, ACTION, MAST_POSITIONS, SUB_POSITIONS, INSPECTION_TYPES, AREAS, LOCATION_CHIPS,
-  newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems,
+  newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems, dueDates,
   reapplyDefaults, setSection, defaultSectionsOff,
 } from './model.js';
 import { savePhoto, saveBlob, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
 import { SERIES, MODIFIERS, ROCKET, defaultSeries, seriesOf as rigSeries, seriesLabel } from './presets.js';
 import { openMarkup, renderMarked } from './markup.js';
-import { setBundleConfig, getConfig, saveConfig, ping, sendInspection, cacheStats, clearCache } from './appsheet.js';
+import { setBundleConfig, getConfig, saveConfig, ping, sendInspection, cacheStats, clearCache, canShare, shareInspection, listShared, fetchShared, placeFromLink, countyFor } from './appsheet.js';
 import { initFinding, openFinding } from './finding.js';
 import { renderReport } from './report.js';
 import { unlockSaved, unlock, signOut } from './crypto.js';
@@ -46,6 +46,11 @@ const I = {
 const logoImg = (cls = '') => `<img src="assets/logo-white.png" alt="Veristic Manufacturing" class="logo-img on-dark ${cls}"><img src="assets/logo-full.png" alt="Veristic Manufacturing" class="logo-img on-light ${cls}">`;
 const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 
+window.__rcMore = (o) => { S.openMore = o; };
+window.addEventListener('pagehide', () => flushSave());
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+const applyHand = () => document.body.classList.toggle('lefty', S.profile?.hand === 'left');
+
 // ---------- boot ----------
 async function boot() {
   const theme = await kvGet('theme', 'dark');
@@ -64,6 +69,8 @@ async function start(data) {
   Object.assign(S, { role, customer: data.contractor || null, displayName: data.displayName || '',
     checklist: data.checklist, rigs: [...data.rigs, ...userRigs], history: data.history, damage: data.damage, past: data.past, pastCache: {} });
   setBundleConfig(data.appsheet);
+  S.profile = await kvGet('profile', {});
+  applyHand();
   initFinding({ S, icon, esc, save, toast, buzz, uid, hydrateThumbs, viewPhoto, markupLocation,
     pick: (target, camera) => { photoTarget = target; const inp = camera ? camInput : fileInput; inp.multiple = !camera && !target.endsWith(':loc'); inp.click(); },
     refresh: () => { if (S.tab === 'findings' || S.tab === 'setup') renderInspection(); else { rerenderChrome(); drawDock(); } } });
@@ -119,6 +126,7 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); defe
 // ---------- routing ----------
 async function route() {
   if (!S.checklist) return renderLogin();
+  flushSave();
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   document.body.classList.remove('print-mode');
   if (parts[0] === 'records') return renderRecords();
@@ -174,21 +182,25 @@ function toast(msg, ms = 2600) {
 }
 const buzz = () => { try { navigator.vibrate && navigator.vibrate(8); } catch (e) { /* no-op */ } };
 
-let saveT;
+let saveT; let pendingSave = null;
+// Write a pending (debounced) save right away — used before leaving a screen so nothing is lost.
+function flushSave() { if (saveT) { clearTimeout(saveT); saveT = null; pendingSave && pendingSave(); } }
 function save(now = false) {
   if (!S.ins) return;
   S.ins.updated = Date.now();
   clearTimeout(saveT);
   const doSave = () => db.put('inspections', S.ins).then(() => { const s = $('#saved'); if (s) { s.textContent = 'Saved'; s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 600); } });
-  if (now) return doSave();
-  saveT = setTimeout(doSave, 350);
+  if (now) { saveT = null; return doSave(); }
+  saveT = setTimeout(() => { saveT = null; doSave(); }, 350);
+  pendingSave = doSave;
 }
 
 // ---------- HOME ----------
 async function renderHome() {
   const list = (await db.all('inspections')).sort((a, b) => b.updated - a.updated);
   const open = list.filter((i) => i.status !== 'complete');
-  const done = list.filter((i) => i.status === 'complete');
+  const ready = list.filter((i) => i.status === 'complete' && !i.review);
+  const done = list.filter((i) => i.status === 'complete' && i.review);
   const due = dueList().slice(0, 5);
   app.innerHTML = `${topbar('<button class="btn ghost sm" id="install" hidden data-act="install">Install app</button>')}
   <main class="wrap home">
@@ -204,14 +216,17 @@ async function renderHome() {
       <a class="link sm" href="#/new">Browse all rigs</a>
     </section>
 
+    <section id="checks">${ready.length ? `<div class="row-head"><h2>Ready for check</h2></div>
+      <div class="cards">${ready.map(insCard).join('')}</div>` : ''}</section>
+
     ${due.length ? `<section>
       <div class="row-head"><h2>Coming due</h2></div>
       <div class="due">${due.map((d) => `<button class="due-row ${d.days < 0 ? 'over' : d.days < 90 ? 'soon' : ''}" data-act="start-rig" data-rig="${esc(d.rig.id)}">
         <span><b>Rig ${esc(d.rig.name)}</b><small>${esc(d.rig.contractor)} · ${esc(seriesLabel(rigSeries(d.rig)))}</small></span>
-        <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>${fmtDate(d.due)}</small></span></button>`).join('')}</div>
+        <span class="due-when"><b>${d.days < 0 ? `${-d.days} days overdue` : `in ${d.days} days`}</b><small>Cat III ${fmtDate(d.due)}${d.cat4 ? ` · Cat IV ${fmtDate(d.cat4)}` : ''}</small></span></button>`).join('')}</div>
     </section>` : ''}
 
-    ${done.length ? `<section><div class="row-head"><h2>Finished on this device</h2>
+    ${done.length ? `<section><div class="row-head"><h2>Checked</h2>
       <label class="btn ghost sm">${icon('up')} Import<input type="file" accept=".json,application/json" data-act="import" hidden></label></div>
       <div class="cards">${done.map(insCard).join('')}</div></section>`
     : `<p class="center"><label class="link sm">${icon('up')} Import a backup file<input type="file" accept=".json,application/json" data-act="import" hidden></label></p>`}
@@ -232,15 +247,32 @@ async function renderHome() {
       + (m.some((r) => String(r.name).toLowerCase() === q.toLowerCase()) ? '' : `<button class="qs-hit new" data-act="add-rig-no" data-v="${esc(q)}"><b>New rig ${esc(q)}</b><span>Add it — specs filled in for you</span>${icon('plus')}</button>`);
   };
   inp.addEventListener('input', hits);
+  loadShared();
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#rigno-hits .qs-hit')?.click(); } });
+}
+
+// Inspections other engineers shared for checking (through the AppSheet script). Shown on Home when online.
+async function loadShared() {
+  if (S.role !== 'admin' || !navigator.onLine || !(await canShare())) return;
+  let list; try { list = await listShared(); } catch (e) { return; }
+  const local = new Map((await db.all('inspections')).map((i) => [i.id, i]));
+  const ready = list.filter((m) => m.status === 'ready' && !(local.get(m.id)?.review));
+  const el = $('#checks'); if (!el || !ready.length) return;
+  const mine = el.querySelectorAll('.ins-card').length;
+  el.innerHTML = `<div class="row-head"><h2>Ready for check</h2><span class="muted sm">${ready.length + mine} waiting</span></div><div class="cards">
+    ${el.querySelector('.cards')?.innerHTML || ''}
+    ${ready.filter((m) => !local.has(m.id)).map((m) => `<button class="card ins-card" data-act="open-shared" data-id="${esc(m.id)}">
+      <div class="ins-top"><div><b>Rig ${esc(m.rig)}</b><span class="muted"> · ${esc(m.contractor)}</span></div><span class="chip m">Ready for check</span></div>
+      <div class="muted sm">${esc(m.type || '')} · ${fmtDate(m.date)} · by ${esc(m.inspector || '—')} · shared</div></button>`).join('')}</div>`;
 }
 
 function insCard(ins) {
   const st = stats(ins, S.checklist);
   const done = ins.status === 'complete';
+  const label = ins.review ? 'Checked' : done ? 'Ready for check' : 'In progress';
   return `<a class="card ins-card" href="#/i/${ins.id}/${done ? 'review' : 'setup'}">
     <div class="ins-top"><div><b>Rig ${esc(ins.rig.name)}</b><span class="muted"> · ${esc(ins.rig.contractor)}</span></div>
-      <span class="chip ${done ? 'ok' : 'draft'}">${done ? 'Complete' : 'In progress'}</span></div>
+      <span class="chip ${ins.review ? 'ok' : done ? 'm' : 'draft'}">${label}</span></div>
     <div class="muted sm">${esc(ins.type)} · ${fmtDate(ins.date)}${ins.inspector ? ` · ${esc(ins.inspector)}` : ''}</div>
     <div class="bar"><i style="width:${st.pct}%"></i></div>
     <div class="ins-meta"><span>${st.pct}% rated</span><span>${ins.findings.length} findings</span><span>${st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4} action items</span></div>
@@ -251,8 +283,8 @@ function dueList() {
   const now = Date.now();
   return Object.entries(S.history).map(([rid, h]) => {
     const rig = S.rigs.find((r) => r.id === rid); if (!rig) return null;
-    const due = nextDue(h.date);
-    return { rig, due, days: Math.round((new Date(due) - now) / 864e5) };
+    const dd = dueDates(rid, S.past); const due = dd.cat3 || nextDue(h.date);
+    return { rig, due, cat4: dd.cat4, days: Math.round((new Date(due) - now) / 864e5) };
   }).filter(Boolean).sort((a, b) => a.days - b.days);
 }
 
@@ -289,9 +321,13 @@ function renderNew() {
   $('#q').addEventListener('input', (e) => { S.search = e.target.value; draw(); });
 }
 
-async function startRig(rigId) {
+async function startRig(rigId, force) {
   const rig = S.rigs.find((r) => r.id === rigId);
-  const ins = newInspection({ rig, hist: S.history[rigId], checklist: S.checklist, inspector: await kvGet('inspector', '') });
+  if (!force) {
+    const open = (await db.all('inspections')).filter((i) => i.rigId === rigId && i.status !== 'complete').sort((a, b) => b.updated - a.updated);
+    if (open.length) { chooseOpen(rig, open); return; }
+  }
+  const ins = newInspection({ rig, hist: S.history[rigId], checklist: S.checklist, inspector: S.profile?.name || await kvGet('inspector', '') });
   await db.put('inspections', ins);
   S.ins = ins; S.openSec = {}; S.dockKey = null;
   // grab the location quietly; the inspector never has to think about it
@@ -299,6 +335,50 @@ async function startRig(rigId) {
   const n = Object.keys(ins.auto).length;
   go(`#/i/${ins.id}/setup`);
   setTimeout(() => toast(`${seriesLabel(rigSeries(rig))}: ${ins.sectionsOff.length} sections off · ${n} items pre-set to N/A${ins.carried.length ? ` · ${ins.carried.length} open findings carried forward` : ''}`, 4600), 300);
+}
+
+/** A rig already has an inspection in progress: resume it, start a new one, or merge duplicates. */
+function chooseOpen(rig, open) {
+  const w = document.createElement('div'); w.className = 'qf-wrap';
+  w.innerHTML = `<div class="qf done" role="dialog"><div class="qf-saved">${icon('flag')}<b>Rig ${esc(rig.name)} has ${open.length === 1 ? 'an inspection' : `${open.length} inspections`} in progress</b></div>
+    <div class="qf-again">
+      ${open.map((i) => `<button class="btn primary xl" data-c="resume" data-id="${i.id}">Resume · ${fmtDate(i.date)} · ${i.findings.length} findings · ${stats(i, S.checklist).pct}%</button>`).join('')}
+      ${open.length > 1 ? `<button class="btn ghost xl" data-c="merge">Merge these ${open.length} into one</button>` : ''}
+      <button class="btn ghost xl" data-c="new">${icon('plus')} Start a new inspection</button>
+      <button class="btn ghost" data-c="close">Cancel</button>
+    </div></div>`;
+  document.body.appendChild(w); requestAnimationFrame(() => w.classList.add('in'));
+  w.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-c]'); if (!b && e.target !== w) return;
+    const c = b ? b.dataset.c : 'close'; w.remove();
+    if (c === 'resume') go(`#/i/${b.dataset.id}/${S.lastTab?.[b.dataset.id] || 'setup'}`);
+    if (c === 'new') startRig(rig.id, true);
+    if (c === 'merge') { const m = await mergeInspections(open); toast(`Merged into one inspection · ${m.findings.length} findings`); go(`#/i/${m.id}/review`); }
+  });
+}
+
+// Merge rank: an issue beats OK, OK beats N/A, and the more urgent X wins.
+const RANK = { NA: 1, OK: 2, U: 3, M: 4, X4: 5, X3: 6, X2: 7, X1: 8 };
+async function mergeInspections(list) {
+  const [base, ...rest] = [...list].sort((a, b) => b.updated - a.updated);
+  for (const o of rest) {
+    for (const [k, v] of Object.entries(o.ratings)) {
+      if (!base.ratings[k] || RANK[v] > RANK[base.ratings[k]]) { base.ratings[k] = v; if (o.auto[k]) base.auto[k] = o.auto[k]; else delete base.auto[k]; }
+    }
+    for (const [k, v] of Object.entries(o.notes || {})) if (v && !(base.notes[k] || '').includes(v)) base.notes[k] = [base.notes[k], v].filter(Boolean).join('; ');
+    for (const [k, v] of Object.entries(o.text || {})) if (v && !(base.text[k] || '').includes(v)) base.text[k] = [base.text[k], v].filter(Boolean).join('\n');
+    for (const [k, v] of Object.entries(o.photos || {})) base.photos[k] = [...new Set([...(base.photos[k] || []), ...v])];
+    const same = (a, b) => a.id === b.id || (a.part === b.part && a.damage === b.damage && (a.location || '') === (b.location || ''));
+    for (const f of o.findings) if (!base.findings.some((x) => same(x, f))) base.findings.push(f);
+    for (const c of o.carried || []) { const bc = base.carried.find((x) => x.id === c.id); if (bc && !bc.verify && c.verify) bc.verify = c.verify; }
+    for (const [k, v] of Object.entries(o.conditions || {})) if (base.conditions[k] == null || base.conditions[k] === '') base.conditions[k] = v;
+    base.gps ||= o.gps; base.place ||= o.place; base.signature ||= o.signature;
+    base.sectionsOff = (base.sectionsOff || []).filter((x) => (o.sectionsOff || []).includes(x));   // on in either → on
+    for (const p of await db.photosFor(o.id)) await db.put('photos', { ...p, inspectionId: base.id });
+    await db.del('inspections', o.id);
+  }
+  base.updated = Date.now(); await db.put('inspections', base);
+  return base;
 }
 
 // ---------- ADD RIG ----------
@@ -400,7 +480,7 @@ function renderInspection() {
   </header>
   <nav class="tabs">${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
   <main class="wrap ins-main ${S.tab === 'mast' || S.tab === 'sub' ? 'has-dock' : ''}" id="tabbody">${body(st)}</main>
-  ${S.tab === 'mast' || S.tab === 'sub' ? '<div id="dock"></div>' : S.tab !== 'review' ? `<button class="fab big" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>` : ''}`;
+  ${S.tab === 'mast' || S.tab === 'sub' ? '<div id="dock"></div>' : S.tab !== 'review' && !(S.tab === 'findings' && ins.carried.some((f) => !f.verify)) ? `<button class="fab big" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>` : ''}`;
   S.lastTab = { ...(S.lastTab || {}), [ins.id]: S.tab };
   afterTab();
 }
@@ -465,14 +545,15 @@ function setupTab() {
   <section class="card">
     <div class="field"><span>Mast position</span>${seg('conditions.mastPosition', MAST_POSITIONS, c.mastPosition)}</div>
     <div class="field"><span>Substructure position</span>${seg('conditions.subPosition', SUB_POSITIONS, c.subPosition)}</div>
-    <details class="more" ${S.openMore ? 'open' : ''}><summary>Type, date, inspector, GPS, nameplates <span class="muted sm">${esc(ins.type)} · ${fmtDate(ins.date)} · ${esc(ins.inspector || 'no name')} · ${ins.gps ? 'GPS ✓' : 'no GPS'}</span></summary>
+    <details class="more" ${S.openMore ? 'open' : ''} ontoggle="window.__rcMore && window.__rcMore(this.open)"><summary>Type, date, inspector, GPS, nameplates <span class="muted sm">${esc(ins.type)} · ${fmtDate(ins.date)} · ${esc(ins.inspector || 'no name')} · ${ins.gps ? 'GPS ✓' : 'no GPS'}</span></summary>
       <div class="field"><span>Type</span>${seg('type', INSPECTION_TYPES, ins.type)}</div>
       <div class="form-grid">
         <label class="field"><span>Date</span><input type="date" value="${esc(ins.date)}" data-bind="date"></label>
         <label class="field"><span>Inspector</span><input type="text" value="${esc(ins.inspector)}" data-bind="inspector" placeholder="Your name" autocomplete="name"></label>
       </div>
-      <div class="gps"><div>${icon('pin')}<span>${ins.gps ? `<b class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</b><small>±${Math.round(ins.gps.acc)} m</small>` : '<span class="muted">Location not captured</span>'}</span></div>
+      <div class="gps"><div>${icon('pin')}<span>${ins.gps ? `<b class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</b><small>${ins.gps.src === 'link' ? 'from map link' : `±${Math.round(ins.gps.acc)} m`}${ins.place?.county ? ` · ${esc(ins.place.county)}${ins.place.state ? `, ${esc(ins.place.state)}` : ''}` : ''}</small>` : '<span class="muted">Location not captured</span>'}</span></div>
         <button class="btn ghost sm" data-act="gps">${ins.gps ? 'Recapture' : 'Capture GPS'}</button></div>
+      <div class="maplink"><input id="maplink" type="url" inputmode="url" placeholder="…or paste a Google Maps link / coordinates"><button class="btn ghost sm" data-act="gps-link">Use</button></div>
       <div class="yn-grid">
         ${yesno('conditions.mastNameplate', 'Mast nameplate present', c.mastNameplate)}
         ${yesno('conditions.subNameplate', 'Substructure nameplate present', c.subNameplate)}
@@ -624,9 +705,9 @@ function findingsTab() {
   return `
   ${carried.length ? `<section class="card carried"><h2>Still open from ${fmtDate(ins.previous?.date)}</h2>
     ${carried.map((f) => `<div class="carry"><div><b>${esc(f.part || 'Component')} · ${esc(f.damage || '')}</b><span class="muted sm">${esc(f.notes || 'No location recorded')}</span></div>
-      <div class="carry-btns"><button class="btn ghost" data-act="verify" data-id="${esc(f.id)}" data-v="Repaired">${icon('check')} Fixed</button><button class="btn ghost" data-act="verify" data-id="${esc(f.id)}" data-v="Damaged">Still there</button></div></div>`).join('')}
+      <div class="carry-btns"><button class="btn ghost" data-act="verify" data-i="${ins.carried.indexOf(f)}" data-v="Repaired">${icon('check')} Fixed</button><button class="btn ghost" data-act="verify" data-i="${ins.carried.indexOf(f)}" data-v="Damaged">Still there</button></div></div>`).join('')}
   </section>` : ''}
-  <div class="row-head"><h2>Findings · ${ins.findings.length}</h2></div>
+  <div class="row-head"><h2>Findings · ${ins.findings.length}</h2>${carried.length ? `<button class="btn primary" data-act="new-finding">${icon('plus')} Finding</button>` : ''}</div>
   ${ins.findings.length ? ins.findings.map((f, i) => `<button class="card finding" data-act="edit-finding" data-id="${f.id}">
       <div class="f-no">F-${i + 1}</div>
       <div class="f-body"><b>${esc(f.label || `${f.part || 'Component'} · ${f.damage || '—'}`)}</b>
@@ -666,23 +747,41 @@ function reviewTab(st) {
       <div><b>${i.part === 'mast' ? 'Mast' : 'Sub'} ${esc(i.item.code)} · ${esc(i.item.label)}</b><span class="muted sm">${esc(i.note || RATING_INFO[i.rating].long)}</span></div></div>`).join('')}</section>` : ''}
   ${open.length ? `<section class="card"><h2>Open findings</h2>${open.map((f) => `<div class="iss"><span class="chip x">Open</span><div><b>${esc(f.part)} · ${esc(f.damage)}</b><span class="muted sm">${esc(f.location || '')}</span></div></div>`).join('')}</section>` : ''}
 
-  <section class="card">
-    <h2>Inspector sign-off</h2>
-    <div class="sigpad"><canvas id="sig" width="900" height="260"></canvas><span class="sig-hint">${ins.signature ? '' : 'Sign here'}</span></div>
-    <div class="sig-actions"><span class="muted sm">${esc(ins.inspector || 'Inspector')} · ${fmtDate(ins.date)}</span><button class="btn ghost sm" data-act="sig-clear">Clear</button></div>
-  </section>
+  ${signoffCard(ins)}
 
   <div class="actions">
-    ${ins.status === 'complete'
-    ? `<button class="btn ghost" data-act="reopen">Reopen for edits</button>`
-    : `<button class="btn primary xl" data-act="complete">${icon('check')} Mark inspection complete</button>`}
+    ${ins.status !== 'complete'
+    ? `<button class="btn primary xl" data-act="complete">${icon('check')} Finish — ready for check</button>`
+    : !ins.review
+      ? `<button class="btn primary xl" data-act="review-sign">${icon('sig')} Check &amp; sign as ${esc(S.profile?.name || 'reviewer')}</button>
+         <button class="btn ghost" data-act="reopen">Reopen for edits</button>`
+      : `<button class="btn ghost" data-act="reopen">Reopen for edits (removes the check)</button>`}
     <a class="btn ${ins.status === 'complete' ? 'primary' : 'ghost'}" href="#/i/${ins.id}/report">${icon('doc')} Report &amp; certificate</a>
-    ${S.role === 'admin' ? `<button class="btn ghost" data-act="send-appsheet">${icon('send')} Send to AppSheet <span class="tag">TEST</span></button>
+    ${S.role === 'admin' ? `<button class="btn ghost" data-act="share-ins">${icon('up')} ${ins.shared?.at ? 'Update shared copy' : 'Share for check'}</button>
+      ${ins.shared?.at ? `<span class="muted sm sent-note">Shared ${new Date(ins.shared.at).toLocaleString()} — other engineers see it on their Home screen.</span>` : ''}
+      <button class="btn ghost" data-act="send-appsheet">${icon('send')} Send to AppSheet <span class="tag">TEST</span></button>
       ${ins.appsheet?.sentAt ? `<span class="muted sm sent-note">Last sent ${new Date(ins.appsheet.sentAt).toLocaleString()} to “${esc(ins.appsheet.sheet || 'TEST sheet')}”. Sending again replaces those rows.</span>` : ''}` : ''}
     <button class="btn ghost" data-act="export-xlsx">${icon('down')} Excel (workbook format)</button>
     <button class="btn ghost" data-act="export-pkg">${icon('down')} Backup file</button>
     <button class="btn ghost danger" data-act="delete-ins">${icon('trash')} Delete inspection</button>
   </div>`;
+}
+
+function signoffCard(ins) {
+  const p = S.profile || {};
+  const sigImg = (src, stamp) => `<div class="sig-show">${stamp ? `<img class="stamp" src="${stamp}" alt="">` : ''}${src ? `<img class="sig" src="${src}" alt="Signature">` : ''}</div>`;
+  const rv = ins.review;
+  return `<section class="card">
+    <h2>Sign-off</h2>
+    <div class="sign-row"><small>Inspected by</small>
+      ${ins.status === 'complete' ? `${sigImg(ins.signature, ins.inspectorStamp)}<b>${esc(ins.inspector || '—')}</b>`
+    : p.signature && !S.drawSig ? `${sigImg(p.signature, p.stamp)}<div class="sig-actions"><span class="muted sm">${esc(p.name || ins.inspector || '')} · your saved signature${p.stamp ? ' + stamp' : ''} is added when you finish</span><button class="btn ghost sm" data-act="draw-sig">Draw instead</button></div>`
+      : `<div class="sigpad"><canvas id="sig" width="900" height="260"></canvas><span class="sig-hint">${ins.signature ? '' : 'Sign here'}</span></div>
+      <div class="sig-actions"><span class="muted sm">${esc(ins.inspector || 'Inspector')} · ${fmtDate(ins.date)}${p.signature ? '' : ' · <a class="link" href="#/settings">save your signature</a> to skip this next time'}</span><button class="btn ghost sm" data-act="sig-clear">Clear</button></div>`}
+    </div>
+    ${ins.status === 'complete' ? `<div class="sign-row"><small>Checked by</small>${rv ? `${sigImg(rv.signature, rv.stamp)}<b>${esc(rv.name)}${rv.license ? ', P.E.' : ''}</b><span class="muted sm">${fmtDate(rv.date)}</span>`
+      : `<p class="muted sm">Waiting for an engineer to check and sign. They open this inspection (shared, or from a backup file) and tap <b>Check &amp; sign</b>.</p>`}</div>` : ''}
+  </section>`;
 }
 
 function setupSignature() {
@@ -818,7 +917,7 @@ document.addEventListener('click', async (e) => {
     case 'gps':
       if (!navigator.geolocation) { toast('GPS not available on this device'); break; }
       b.textContent = 'Locating…';
-      navigator.geolocation.getCurrentPosition((p) => { ins.gps = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; save(); renderInspection(); toast('Location captured'); },
+      navigator.geolocation.getCurrentPosition((p) => { ins.gps = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }; ins.place = null; save(); renderInspection(); toast('Location captured'); fillCounty(ins); },
         () => { toast('Could not get a GPS fix'); renderInspection(); }, { enableHighAccuracy: true, timeout: 20000 });
       break;
     case 'filter': S.filter = d.v; renderInspection(); break;
@@ -835,7 +934,7 @@ document.addEventListener('click', async (e) => {
       if (ins.ratings[key] === undefined) delete ins.ratings[key];
       if (d.v.startsWith('X')) S.xOpen[key] = false;
       delete ins.auto[key];
-      buzz(); save(); rerenderItem(+d.idx);
+      buzz(); save(true); rerenderItem(+d.idx);
       if (key === S.dockKey && (d.v === 'OK' || d.v === 'NA')) dockMove(1, true); else drawDock();
       break;
     }
@@ -872,17 +971,54 @@ document.addEventListener('click', async (e) => {
     case 'new-finding': openFinding({ id: uid(), _new: true, status: 'Damaged', damagePhotos: [] }); break;
     case 'edit-finding': openFinding(JSON.parse(JSON.stringify(ins.findings.find((f) => f.id === d.id)))); break;
     case 'verify': {
-      const f = ins.carried.find((x) => x.id === d.id); f.verify = d.v;
+      const f = ins.carried[+d.i]; if (!f) break; f.verify = d.v;
       ins.findings.push({ id: uid(), carriedFrom: f.id, part: f.part, damage: f.damage, location: f.notes || '', notes: `Carried forward from ${fmtDate(ins.previous?.date)}.`, status: d.v, damagePhotos: [] });
       save(); renderInspection(); toast(d.v === 'Repaired' ? 'Logged as repaired' : 'Logged as still damaged'); break;
     }
     case 'sig-clear': { const cv = $('#sig'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); ins.signature = null; $('.sig-hint').textContent = 'Sign here'; save(); break; }
     case 'complete': {
       const st = stats(ins, S.checklist);
-      if (st.total - st.done && !confirm(`${st.total - st.done} items are not rated. Complete anyway?`)) break;
-      ins.status = 'complete'; ins.completedAt = Date.now(); await save(true); renderInspection(); toast('Inspection complete'); break;
+      if (st.total - st.done && !confirm(`${st.total - st.done} items are not rated. Finish anyway?`)) break;
+      const p = S.profile || {};
+      if (!ins.signature && p.signature) ins.signature = p.signature;
+      if (p.stamp && !ins.inspectorStamp && (!ins.inspector || ins.inspector === p.name)) ins.inspectorStamp = p.stamp;
+      if (p.license && !ins.inspectorLicense && (!ins.inspector || ins.inspector === p.name)) ins.inspectorLicense = p.license;
+      ins.status = 'complete'; ins.completedAt = Date.now(); S.drawSig = false; await save(true); renderInspection();
+      if (navigator.onLine && await canShare()) { try { await shareInspection(ins); await save(true); toast('Finished · shared for check'); renderInspection(); } catch (err) { toast(`Finished. Not shared: ${err.message}`, 5000); } }
+      else toast('Finished · ready for check');
+      break;
     }
-    case 'reopen': ins.status = 'draft'; save(true); renderInspection(); break;
+    case 'review-sign': {
+      const p = S.profile || {};
+      if (!p.name || !p.signature) { toast('Add your name and signature in Settings → Profile first'); go('#/settings'); break; }
+      if (p.name === ins.inspector && !confirm('You are also the inspector. Sign the check anyway?')) break;
+      ins.review = { name: p.name, license: p.license || '', signature: p.signature, stamp: p.stamp || null, date: today() };
+      await save(true); renderInspection(); toast('Checked and signed');
+      if (navigator.onLine && await canShare()) { try { await shareInspection(ins); await save(true); } catch (err) { toast(`Signed. Shared copy not updated: ${err.message}`, 5000); } }
+      break;
+    }
+    case 'share-ins': {
+      if (!(await canShare())) { toast('Set up the AppSheet link first (Settings)'); break; }
+      const lbl = b.innerHTML; b.disabled = true;
+      try { await shareInspection(ins, (m) => { b.textContent = m; }); await save(true); toast('Shared — other engineers can open it from Home'); renderInspection(); }
+      catch (err) { toast(`Not shared: ${err.message}`, 5000); b.innerHTML = lbl; b.disabled = false; }
+      break;
+    }
+    case 'open-shared': {
+      b.disabled = true; b.querySelector('.muted').textContent = 'Downloading…';
+      try { const sh = await fetchShared(d.id); await db.put('inspections', sh); go(`#/i/${sh.id}/review`); }
+      catch (err) { toast(`Could not open: ${err.message}`); b.disabled = false; }
+      break;
+    }
+    case 'draw-sig': S.drawSig = true; renderInspection(); break;
+    case 'reopen':
+      if (ins.review && !confirm('Reopening removes the engineer check. Continue?')) break;
+      ins.status = 'draft'; delete ins.review; save(true); renderInspection(); break;
+    case 'gps-link': await gpsFromLink(); break;
+    case 'prof-save': await saveProfile(); break;
+    case 'prof-img': profImgTarget = d.v; profInput.click(); break;
+    case 'prof-rm': S.profile[d.v] = null; await kvSet('profile', S.profile); renderSettings(); break;
+    case 'hand': S.profile.hand = d.v; await kvSet('profile', S.profile); applyHand(); renderSettings(); break;
     case 'export-xlsx': try { await exportExcel(ins, S.checklist); } catch (err) { toast(err.message); } break;
     case 'export-pkg': await exportPackage(ins); toast('Backup file downloaded'); break;
     case 'delete-ins': if (confirm('Delete this inspection and its photos from this device?')) { await db.deleteInspection(ins.id); S.ins = null; go('#/'); } break;
@@ -986,9 +1122,10 @@ function drawDock() {
       <button class="dk-f" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>
       ${r('NA')}${r('U')}${r('M')}
       <button class="dk-r x ${v && v.startsWith('X') ? 'on' : ''}" data-act="dock-x">${v && v.startsWith('X') ? v : 'X'}</button>
-      ${r('OK', 'ok-big')}
+      ${r('OK', `ok-big ${issue ? 'dim' : ''}`)}
     </div>
-    <div class="dk-sub"><button data-act="dock-prev">${icon('back')} Back</button>${secLeft > 1 ? `<button data-act="dock-rest">Section all OK (${secLeft})</button>` : ''}<button data-act="dock-skip">${issue ? 'Next' : 'Skip'} ${icon('next')}</button><button data-act="dock-hide" aria-label="Hide">${icon('chev')}</button></div>
+    ${issue ? `<button class="dk-next" data-act="dock-skip">Next item ${icon('next')}</button>` : ''}
+    <div class="dk-sub"><button data-act="dock-prev">${icon('back')} Back</button>${secLeft > 1 && !issue ? `<button data-act="dock-rest">Section all OK (${secLeft})</button>` : ''}${issue ? '' : `<button data-act="dock-skip">Skip ${icon('next')}</button>`}<button data-act="dock-hide" aria-label="Hide">${icon('chev')}</button></div>
   </div>`;
   reveal(part, key);
 }
@@ -1017,7 +1154,7 @@ function dockRate(v) {
   const ins = S.ins;
   if (ins.ratings[key] === v && !v.startsWith('X')) { delete ins.ratings[key]; } else ins.ratings[key] = v;
   delete ins.auto[key];
-  S.dockX = false; buzz(); save(); refreshItem(key);
+  S.dockX = false; buzz(); save(true); refreshItem(key);
   if (v === 'OK' || v === 'NA') dockMove(1, true); else drawDock();
 }
 
@@ -1048,6 +1185,56 @@ function findingFrom(key) {
     notes: ins.notes[key] || '', status: 'Damaged', linked: key, damagePhotos: [...(ins.photos[key] || [])] });
 }
 
+// ---------- LOCATION FROM A LINK ----------
+function coordsIn(text) {
+  const t = decodeURIComponent(String(text || ''));
+  const m = /@(-?\d+\.\d+),\s*(-?\d+\.\d+)/.exec(t) || /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/.exec(t)
+    || /[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/.exec(t) || /^\s*(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$/.exec(t);
+  return m ? { lat: Number(m[1]), lng: Number(m[2]) } : null;
+}
+async function gpsFromLink() {
+  const v = $('#maplink').value.trim(); if (!v) { toast('Paste a Google Maps link first'); return; }
+  let c = coordsIn(v); let place = null;
+  if (!c) {
+    if (!/goo\.gl|google\./.test(v)) { toast('That does not look like a map link or coordinates'); return; }
+    if (!navigator.onLine || !(await canShare())) { toast('Short links need signal and the AppSheet link. Open it in Maps and copy the long link instead.', 5000); return; }
+    try { const r = await placeFromLink(v); c = { lat: r.lat, lng: r.lng }; place = { county: r.county, state: r.state }; } catch (err) { toast(`Could not read that link: ${err.message}`, 5000); return; }
+  }
+  S.ins.gps = { lat: c.lat, lng: c.lng, acc: 0, src: 'link' }; S.ins.place = place; save(); renderInspection(); toast('Location set from link');
+  if (!place) fillCounty(S.ins);
+}
+async function fillCounty(ins) {
+  if (!ins.gps || ins.place?.county || !navigator.onLine || !(await canShare())) return;
+  try { const r = await countyFor(ins.gps.lat, ins.gps.lng); if (r.county) { ins.place = { county: r.county, state: r.state }; if (S.ins === ins) { save(); if (S.tab === 'setup') renderInspection(); } } } catch (e) { /* offline or quota */ }
+}
+
+// ---------- PROFILE (name, licence, signature, PE stamp, hand) ----------
+let profImgTarget = null;
+const profInput = document.createElement('input'); profInput.type = 'file'; profInput.accept = 'image/*';
+profInput.addEventListener('change', async () => {
+  const f = profInput.files[0]; profInput.value = ''; if (!f || !profImgTarget) return;
+  S.profile[profImgTarget] = await toPNG(f, profImgTarget === 'stamp' ? 600 : 900);
+  await kvSet('profile', S.profile); renderSettings(); toast(profImgTarget === 'stamp' ? 'Stamp saved' : 'Signature saved');
+});
+// Keep transparency; make a white paper background transparent so the signature sits cleanly on the report.
+function toPNG(file, max) {
+  return new Promise((res) => {
+    const img = new Image(); img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
+      const d = x.getImageData(0, 0, c.width, c.height); const a = d.data;
+      for (let i = 0; i < a.length; i += 4) { const l = Math.min(a[i], a[i + 1], a[i + 2]); if (l > 225) a[i + 3] = 0; else if (l > 180) a[i + 3] = Math.min(a[i + 3], Math.round(((225 - l) / 45) * 255)); }
+      x.putImageData(d, 0, 0); res(c.toDataURL('image/png')); URL.revokeObjectURL(img.src);
+    };
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function saveProfile() {
+  S.profile = { ...S.profile, name: $('#pf-name').value.trim(), license: $('#pf-lic').value.trim(), email: $('#pf-email').value.trim() };
+  await kvSet('profile', S.profile); if (S.profile.name) kvSet('inspector', S.profile.name); toast('Profile saved');
+}
+
 // ---------- APPSHEET ----------
 async function sendToAppSheet(btn) {
   const ins = S.ins; const c = await getConfig();
@@ -1074,12 +1261,32 @@ async function renderSettings() {
     <a class="back" href="#/">${icon('back')} Inspections</a>
     <h1 class="page-title">Settings</h1>
     <section class="card">
+      <h2>Profile</h2>
+      <p class="muted sm">Your name fills the inspector field; your signature and PE stamp go on reports and certificates you sign. Saved on this device.</p>
+      <div class="form-grid">
+        <label class="field"><span>Name</span><input id="pf-name" value="${esc(S.profile?.name || '')}" autocomplete="name" placeholder="e.g. Calin Canahai"></label>
+        <label class="field"><span>PE license no. <small class="muted">(optional)</small></span><input id="pf-lic" value="${esc(S.profile?.license || '')}"></label>
+        <label class="field span2"><span>Email (AppSheet inspector)</span><input id="pf-email" type="email" value="${esc(S.profile?.email || '')}"></label>
+      </div>
+      <div class="prof-imgs">
+        ${['signature', 'stamp'].map((k) => `<div class="prof-img"><small>${k === 'signature' ? 'Signature' : 'PE stamp'}</small>
+          <div class="pi-box">${S.profile?.[k] ? `<img src="${S.profile[k]}" alt="">` : `<span class="muted sm">No ${k === 'signature' ? 'signature' : 'stamp'} yet</span>`}</div>
+          <div class="pi-btns"><button class="btn ghost sm" data-act="prof-img" data-v="${k}">${icon('up')} Upload image</button>${S.profile?.[k] ? `<button class="btn ghost sm" data-act="prof-rm" data-v="${k}">${icon('trash')}</button>` : ''}</div></div>`).join('')}
+      </div>
+      <button class="btn primary" data-act="prof-save">Save profile</button>
+    </section>
+    <section class="card">
+      <h2>One-handed mode</h2>
+      <p class="muted sm">Puts the main buttons (OK, Next, Save, + Finding) on the side of your thumb.</p>
+      <div class="seg">${[['right', 'Right-handed'], ['left', 'Left-handed']].map(([k, l]) => `<button class="${(S.profile?.hand || 'right') === k ? 'on' : ''}" data-act="hand" data-v="${k}">${l}</button>`).join('')}</div>
+    </section>
+    <section class="card">
       <div class="card-head"><h2>AppSheet link</h2><span class="tag">${esc(c.mode)}</span></div>
       <p class="muted sm">Connects to the Google Apps Script attached to the <b>TEST</b> copy of the AppSheet sheet (see <span class="mono">apps-script/SETUP.md</span>). Saved on this device only.</p>
       <div class="form-grid">
         <label class="field span2"><span>Script web app URL</span><input id="as-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url)}" autocomplete="off"></label>
         <label class="field"><span>Access key</span><input id="as-key" type="password" value="${esc(c.key)}" autocomplete="off" placeholder="API_KEY from the script"></label>
-        <label class="field"><span>Inspector email for AppSheet</span><input id="as-email" type="email" value="${esc(c.inspectorEmail)}" placeholder="you@veristic.com"></label>
+        <label class="field"><span>Inspector email for AppSheet</span><input id="as-email" type="email" value="${esc(c.inspectorEmail || S.profile?.email || '')}" placeholder="you@veristic.com"></label>
       </div>
       <div class="field"><span>Sheet</span><div class="seg"><button class="on">TEST</button><button disabled title="Locked until testing is signed off">Live 🔒</button></div>
         <small class="muted">Live stays locked until the TEST sheet has been checked. Unlocking it is a code change, on purpose.</small></div>
@@ -1126,12 +1333,11 @@ function rigStatus() {
     const complete = insps.filter((p) => p.status === 'Complete');
     const lastC = complete[0] ? pastInspection(complete[0].id) : null;
     const progress = insps[0] && insps[0].status === 'In Progress' ? insps[0] : null;
-    const lastCat = complete.find((p) => /cat/i.test(p.type || ''));
-    const due = lastCat ? nextDue(lastCat.date) : null;
+    const dd = dueDates(rig.id, S.past); const due = dd.cat3; const cat4 = dd.cat4;
     const days = due ? Math.round((new Date(due) - now) / 864e5) : null;
     const res = lastC ? result(lastC, stats(lastC, S.checklist)) : null;
     const status = progress ? 'progress' : days == null ? 'none' : days < 0 ? 'overdue' : days <= 90 ? 'soon' : 'current';
-    return { rig, series: seriesOf(rig), insps, complete, lastC, progress, due, days, res, status };
+    return { rig, series: seriesOf(rig), insps, complete, lastC, progress, due, cat4, days, res, status };
   });
 }
 
@@ -1218,7 +1424,7 @@ function listView(rows) {
       <div class="pr-series"><span class="schip">${esc(r.series)}</span></div>
       <div class="pr-last">${r.lastC ? `${fmtDate(r.lastC.date)}<small>${esc(r.lastC.type)}</small>` : '<span class="muted">—</span>'}${r.progress ? '<span class="tagp">Inspection in progress</span>' : ''}</div>
       <div class="pr-res">${resPill(r)}</div>
-      <div class="pr-due">${dueLabel(r)}</div>
+      <div class="pr-due">${dueLabel(r)}${r.cat4 ? `<small class="muted">Cat IV ${fmtDate(r.cat4)}</small>` : ''}</div>
       <div class="pr-docs">${docBtns(r, false)}</div>
     </div>`).join('')}
   </div>`;

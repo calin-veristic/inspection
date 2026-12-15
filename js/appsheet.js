@@ -46,8 +46,9 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
   const safe = (h) => String(h).replace(/\//g, '-');
   const photos = [];
   const c = ins.conditions;
+  const insId = ins.appsheet.insId || ins.id;
   const inspections = {
-    ID: ins.id, 'Rig ID No': ins.rigId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name,
+    ID: insId, 'Rig ID No': ins.rigId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name,
     'Inspection Type': ins.type, Inspector: inspectorEmail || ins.inspector, 'Inspection Date': ins.date,
     'GPS Location': ins.gps ? `${ins.gps.lat.toFixed(6)}, ${ins.gps.lng.toFixed(6)}` : '',
     'Mast Drawings Used in Inspection': c.mastDrawings, 'Mast Position': c.mastPosition, 'Mast Nameplate': c.mastNameplate,
@@ -57,7 +58,7 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
     Status: ins.status === 'complete' ? 'Complete' : 'In Progress',
   };
   const part = (p, rowId, sheet) => {
-    const row = { ID: rowId, 'Rig ID No': ins.rigId, 'Inspection ID': ins.id, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name };
+    const row = { ID: rowId, 'Rig ID No': ins.rigId, 'Inspection ID': insId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name };
     for (const sec of checklist[p]) for (const g of sec.groups) for (const it of g.items) {
       const k = `${p}:${it.key}`;
       if (it.kind === 'rate') row[it.key] = rating(ins.ratings[k]);
@@ -74,11 +75,32 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
   };
   const mast = part('mast', ins.appsheet.mastRowId, 'Mast Inspection');
   const sub = part('sub', ins.appsheet.subRowId, 'Substructure Inspection');
+  // Photos taken on checklist issues: AppSheet has no per-item photo columns, so they go into the free
+  // "Pictures" columns of the comments section, with a legend in that section's comments. Every one is uploaded.
+  const extra = (p, row, rowId, sheet, slots, commentKey) => {
+    const legend = []; let n = 0;
+    for (const sec of checklist[p]) for (const g of sec.groups) for (const it of g.items) {
+      if (it.kind !== 'rate') continue;
+      (ins.photos[`${p}:${it.key}`] || []).forEach((pid, j) => {
+        const slot = slots.find((h) => !row[h]);
+        const name = slot ? safe(slot) : `Issue ${it.code}${j ? ` (${j + 1})` : ''}`;
+        const path = `${sheet}_Images/${rowId}.${name}.${stamp}.jpg`;
+        photos.push({ id: pid, path });
+        if (slot) row[slot] = path;
+        const r = ins.ratings[`${p}:${it.key}`]; const note = ins.notes[`${p}:${it.key}`];
+        legend.push(`${slot ? slot.split(' ')[0] : 'Drive'}: ${it.code} ${it.label}${r ? ` (${r}${note ? `: ${note}` : ''})` : ''}`); n++;
+      });
+    }
+    if (n) row[commentKey] = [row[commentKey], `Issue photos — ${legend.join('; ')}`].filter(Boolean).join('\n');
+  };
+  extra('mast', mast, ins.appsheet.mastRowId, 'Mast Inspection', ['18b Pictures', '18c Pictures', '18d Pictures', '18.0 Comments, Sketches, and/or Pictures'], '18a Comments');
+  extra('sub', sub, ins.appsheet.subRowId, 'Substructure Inspection', ['14.0 Comments, Drawings, and/or Pictures', '14.d Pictures', '14.e Pictures'], '14.a Comments');
   const findings = ins.findings.map((f) => {
     const t = stamp;
-    const ph = (id, col) => { if (!id) return ''; const path = `Findings_Images/${f.id}.${col}.${t}.jpg`; photos.push({ id, path }); return path; };
+    const fid = f.asId || f.id;
+    const ph = (id, col) => { if (!id) return ''; const path = `Findings_Images/${fid}.${col}.${t}.jpg`; photos.push({ id, path }); return path; };
     return {
-      ID: f.id, 'Inspection ID': ins.id, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name, 'Inspection Date': ins.date,
+      ID: fid, 'Inspection ID': insId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name, 'Inspection Date': ins.date,
       'Damage Type': f.part || '', 'Damage Description': f.damage || '',
       'Damage Location': ph(f.locationPhoto, 'Damage Location'),
       'Damage Picture': ph((f.damagePhotos || [])[0], 'Damage Picture'),
@@ -103,6 +125,21 @@ const blobToB64 = (b) => new Promise((res) => { const f = new FileReader(); f.on
 export async function sendInspection(ins, checklist, onProgress = () => {}) {
   const c = await getConfig();
   if (c.mode !== 'TEST') throw new Error('Live sending is locked. Use the TEST sheet.');
+  buildRows(ins, checklist);
+  if (!ins.appsheet.idsChecked) {
+    // Make sure none of our IDs is already used by an AppSheet row before the first send.
+    onProgress('Checking IDs…');
+    for (let round = 0; round < 5; round++) {
+      const ids = [ins.appsheet.insId || ins.id, ins.appsheet.mastRowId, ins.appsheet.subRowId, ...ins.findings.map((f) => f.asId || f.id)];
+      const { taken } = await call('idsExist', { ids });
+      if (!Object.keys(taken).length) break;
+      if (taken[ins.appsheet.insId || ins.id]) ins.appsheet.insId = uid();
+      if (taken[ins.appsheet.mastRowId]) ins.appsheet.mastRowId = uid();
+      if (taken[ins.appsheet.subRowId]) ins.appsheet.subRowId = uid();
+      ins.findings.forEach((f) => { if (taken[f.asId || f.id]) f.asId = uid(); });
+    }
+    ins.appsheet.idsChecked = true;
+  }
   const { tables, photos } = buildRows(ins, checklist, { inspectorEmail: c.inspectorEmail });
   let i = 0;
   for (const p of photos) {
@@ -117,11 +154,42 @@ export async function sendInspection(ins, checklist, onProgress = () => {}) {
   return { ...res, photos: photos.length };
 }
 
+// ---------- shared inspections (engineer check) ----------
+export async function canShare() { const c = await getConfig(); return !!(c.url && c.key); }
+
+/** Upload an inspection (JSON + any photos not uploaded yet) so another engineer can open it. */
+export async function shareInspection(ins, onProgress = () => {}) {
+  const ids = new Set();
+  Object.values(ins.photos || {}).flat().forEach((x) => ids.add(x));
+  (ins.findings || []).forEach((f) => { [f.locationPhoto, f.locationOriginal, ...(f.damagePhotos || []), ...(f.repairPhotos || [])].forEach((x) => x && ids.add(x)); });
+  ins.shared ||= { photos: [] };
+  const todo = [...ids].filter((x) => x && !String(x).startsWith('remote:') && !ins.shared.photos.includes(x));
+  let i = 0;
+  for (const pid of todo) {
+    const rec = await db.get('photos', pid); if (!rec) continue;
+    onProgress(`Uploading photo ${++i} of ${todo.length}…`);
+    await call('putPhoto', { path: `RigCheck_Images/${pid}.jpg`, data: await blobToB64(rec.blob) });
+    ins.shared.photos.push(pid);
+  }
+  onProgress('Uploading inspection…');
+  const meta = { rig: ins.rig.name, contractor: ins.rig.contractor, date: ins.date, type: ins.type, inspector: ins.inspector,
+    status: ins.review ? 'checked' : ins.status === 'complete' ? 'ready' : 'draft', reviewer: ins.review?.name || '' };
+  ins.shared.at = Date.now();
+  await call('putIns', { id: ins.id, meta, json: JSON.stringify(ins) });
+  return meta;
+}
+export async function listShared() { return (await call('listIns')).list; }
+export async function fetchShared(id) { return JSON.parse((await call('getIns', { id })).json); }
+
+/** Coordinates (and county) from a Google Maps link, through the script. */
+export const placeFromLink = (url) => call('place', { url });
+export const countyFor = (lat, lng) => call('place', { lat, lng });
+
 // ---------- photos from past AppSheet inspections ----------
 const inflight = new Map();
 /** Returns a cached Blob for an AppSheet photo path, fetching it once through the script. null if unavailable. */
-export async function remotePhoto(path) {
-  const id = `r:${path}`;
+export async function remotePhoto(path, cacheId) {
+  const id = cacheId || `r:${path}`;
   const hit = await db.get('photos', id);
   if (hit) return hit.blob;
   if (!navigator.onLine || !(await isConnected())) return null;
@@ -131,7 +199,7 @@ export async function remotePhoto(path) {
       const j = await call('getPhoto', { path }, { photoOnly: true });
       const bin = Uint8Array.from(atob(j.data), (ch) => ch.charCodeAt(0));
       const blob = new Blob([bin], { type: j.mime || 'image/jpeg' });
-      await db.put('photos', { id, inspectionId: 'appsheet-cache', blob, created: Date.now(), name: path.split('/').pop() });
+      await db.put('photos', { id, inspectionId: cacheId ? 'shared-cache' : 'appsheet-cache', blob, created: Date.now(), name: path.split('/').pop() });
       return blob;
     } catch (e) { return null; } finally { inflight.delete(path); }
   })();

@@ -734,3 +734,60 @@ details.more[open] summary { margin-bottom: 8px; }
 .qf-again .btn { min-height: 60px; }
 @media (min-width: 900px) { .qf { border-radius: 22px; margin-bottom: 4vh; } }
 .ins-main { padding-bottom: 170px; }
+
+/* ================= v9 ================= */
+/* markup: save at the bottom, in thumb reach */
+.mk-hint { margin: 0; padding: 10px 14px 0; padding-top: max(10px, env(safe-area-inset-top)); }
+.mk-foot { display: flex; gap: 8px; padding: 6px 12px calc(12px + env(safe-area-inset-bottom)); }
+.mk-foot .mk-cancel { min-width: 96px; min-height: 60px; }
+.mk-foot .mk-save { flex: 1; min-height: 60px; font-size: 18px; }
+
+/* dock: after an issue, Next takes over from OK */
+.dk-r.ok-big.dim { background: var(--panel); color: var(--ok); border-color: var(--line2); }
+.dk-next { width: 100%; min-height: 58px; margin-top: 6px; border-radius: 14px; background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 18px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.dk-next .ic { width: 22px; height: 22px; stroke-width: 2.6; }
+
+/* sign-off */
+.sign-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.sign-row:first-of-type { border-top: 0; }
+.sign-row > small { color: var(--muted); font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .5px; }
+.sig-show { position: relative; height: 96px; background: #fff; border-radius: 10px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.sig-show .sig { max-height: 84px; max-width: 80%; position: relative; z-index: 1; }
+.sig-show .stamp { position: absolute; right: 12px; height: 90px; opacity: .8; }
+.rp-sigline { position: relative; }
+.rp-sigline .sig { position: relative; z-index: 1; }
+.rp-sigline .stamp { position: absolute; right: 4px; bottom: -14px; height: 104px; width: auto; max-width: none; opacity: .82; mix-blend-mode: multiply; z-index: 0; }
+.c-sigs .rp-sigline .stamp { height: 110px; bottom: -18px; }
+svg.c-seal { width: 132px; height: 132px; flex: none; }
+.rp-due small { display: block; }
+
+/* profile */
+.prof-imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.prof-img small { color: var(--muted); font-weight: 700; font-size: 12px; text-transform: uppercase; }
+.pi-box { height: 110px; border-radius: 12px; background: #fff; display: grid; place-items: center; margin: 6px 0; overflow: hidden; }
+.pi-box img { max-height: 100px; max-width: 92%; }
+.pi-btns { display: flex; gap: 6px; }
+.maplink { display: flex; gap: 8px; margin-top: 8px; } .maplink input { flex: 1; min-width: 0; min-height: 44px; border-radius: 10px; border: 1.5px solid var(--line2); background: var(--bg2); padding: 0 12px; }
+
+/* report map */
+.rp-map { position: relative; overflow: hidden; border: 1px solid #D5DBE4; margin: 10px 0 0; break-inside: avoid; }
+.rp-map img { position: absolute; width: 256px; height: 256px; max-width: none; }
+.rp-map .pin { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 99px; background: #E0451F; border: 3px solid #fff; box-shadow: 0 0 0 1px #E0451F, 0 2px 6px rgba(0,0,0,.4); }
+.rp-map .attr { position: absolute; right: 4px; bottom: 2px; font-size: 8px; background: rgba(255,255,255,.8); padding: 0 3px; color: #333; }
+.rp-map.off { display: none; }
+.chip.m { color: var(--m); background: var(--m-bg); }
+.pr-due small { display: block; font-size: 11px; }
+
+/* left-handed: main buttons move to the left thumb */
+body.lefty .dk-rates { flex-direction: row-reverse; }
+body.lefty .dk-sub { flex-direction: row-reverse; }
+body.lefty .fab { right: auto; left: max(16px, calc(50% - 444px)); }
+body.lefty #dock .fab.big { right: auto; left: 12px; }
+body.lefty .dock-pill { left: auto; right: 12px; }
+body.lefty .qf-foot, body.lefty .mk-foot { flex-direction: row-reverse; }
+body.lefty .qf-head { flex-direction: row-reverse; }
+body.lefty .cont-card { flex-direction: row-reverse; }
+body.lefty .qs-row { flex-direction: row-reverse; }
+body.lefty .carry-btns { flex-direction: row-reverse; }
+.c-sigs .rt .rp-sigline .stamp { right: auto; left: 4px; }
+.c-sigs .rp-sigline .stamp { bottom: -4px; height: 96px; }

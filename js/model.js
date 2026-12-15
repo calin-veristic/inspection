@@ -21,7 +21,8 @@ export const INSPECTION_TYPES = ['Cat III', 'Cat IV', 'Incident'];
 export const AREAS = ['Crown', 'Mast', 'Drill floor', 'Substructure', 'Other'];
 export const LOCATION_CHIPS = ['DS', 'ODS', 'Upper section', 'Middle section', 'Lower section', 'Top box', 'Middle box', 'Bottom box', 'V-door side', 'Drawworks side', 'Bay '];
 
-export const uid = () => Math.random().toString(16).slice(2, 10);
+// 8 hex characters like AppSheet's UNIQUEID(), from the crypto random generator (4.3 billion possibilities).
+export const uid = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, '0')).join('');
 export const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 export function rateItems(checklist, part) {
@@ -167,6 +168,20 @@ export function nextDue(dateStr) {
   const d = new Date(dateStr + 'T12:00:00');
   d.setMonth(d.getMonth() + CONFIG.inspectionIntervalMonths);
   return d.toISOString().slice(0, 10);
+}
+
+export function addYears(dateStr, y) { const d = new Date(`${dateStr}T12:00:00`); d.setFullYear(d.getFullYear() + y); return d.toISOString().slice(0, 10); }
+
+/**
+ * Next Cat III (every 2 years) and Cat IV (every 10 years) for a rig.
+ * A Cat IV also counts as a Cat III. Cat IV is left out (null) when no Cat IV is on file.
+ */
+export function dueDates(rigId, past, extra = null) {
+  const list = (past || []).filter((p) => p.rigId === rigId && p.date && (p.status === 'Complete' || p.status === 'complete'));
+  if (extra && extra.date) list.push(extra);
+  const last = (re) => list.filter((p) => re.test(p.type || '')).map((p) => p.date).sort().pop() || null;
+  const c3 = last(/cat\s*(iii|iv)/i); const c4 = last(/cat\s*iv/i);
+  return { lastCat3: c3, lastCat4: c4, cat3: c3 ? nextDue(c3) : null, cat4: c4 ? addYears(c4, CONFIG.catIVIntervalYears) : null };
 }
 
 export function issues(ins, checklist) {

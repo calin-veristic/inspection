@@ -1,6 +1,7 @@
 // Printable report + certificate, built from the live inspection. Print → "Save as PDF".
 import { CONFIG } from './config.js';
-import { RATING_INFO, stats, result, nextDue, issues, fmtDate } from './model.js';
+import { RATING_INFO, stats, result, nextDue, issues, fmtDate, dueDates } from './model.js';
+import { sealSVG } from './seal.js';
 
 const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : '—');
 
@@ -9,7 +10,13 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const iss = issues(ins, S.checklist);
   const actions = iss.filter((i) => i.rating !== 'U' );
   const notInsp = iss.filter((i) => i.rating === 'U');
-  const due = nextDue(ins.date);
+  const dd = dueDates(ins.rigId, S.past, { date: ins.date, type: ins.type, status: 'Complete' });
+  const due = dd.cat3 || nextDue(ins.date);
+  const rv = ins.review || null;
+  const sigBlock = (label, name, sig, stamp, sub) => `<div><small>${label}</small><div class="rp-sigline">${stamp ? `<img class="stamp" src="${stamp}" alt="PE stamp">` : ''}${sig ? `<img class="sig" src="${sig}" alt="Signature">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
+  const insName = esc(ins.inspector || '[Inspector name]') + (ins.inspectorLicense ? ', P.E.' : '');
+  const rvName = rv ? `${esc(rv.name)}${rv.license ? ', P.E.' : ''}` : '[Engineer name], P.E.';
+  const mapBlock = ins.gps ? osmMap(ins.gps.lat, ins.gps.lng) : '';
   const certNo = `${(r.contractor || 'XX').slice(0, 3).toUpperCase()}${r.name}-${ins.date.replace(/-/g, '').slice(2)}`;
   const xCount = st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4;
 
@@ -63,12 +70,13 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
         <div><span>Nameplates (mast / sub)</span><b>${yn(ins.conditions.mastNameplate)} / ${yn(ins.conditions.subNameplate)}</b></div>
         <div><span>Component nos. (mast / sub)</span><b>${yn(ins.conditions.mastCompNums)} / ${yn(ins.conditions.subCompNums)}</b></div>
         <div><span>Drawings used (mast / sub)</span><b>${yn(ins.conditions.mastDrawings)} / ${yn(ins.conditions.subDrawings)}</b></div>
-        <div><span>GPS location</span><b class="mono">${ins.gps ? `${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}` : '—'}</b></div>
+        <div><span>Location</span><b>${ins.gps ? `<span class="mono">${ins.gps.lat.toFixed(5)}, ${ins.gps.lng.toFixed(5)}</span>${ins.place?.county ? ` · ${esc(ins.place.county)}${ins.place.state ? `, ${esc(ins.place.state)}` : ''}` : ''}` : '—'}</b></div>
       </div>
+      ${mapBlock}
 
       <div class="rp-result">
         <div class="rp-res t-${res.tone}"><small>3 · Overall result</small><b>${res.title}</b><p>${esc(res.sub)}</p>
-          <p>Next Category III inspection due: <b>${fmtDate(due)}</b></p></div>
+          <p>Next Category III inspection due: <b>${fmtDate(due)}</b>${dd.cat4 ? `<br>Next Category IV inspection due: <b>${fmtDate(dd.cat4)}</b>` : ''}</p></div>
         <div class="rp-tiles">
           <div><b class="c-ok">${st.counts.OK}</b><small>Items OK</small></div>
           <div><b class="c-x">${xCount}</b><small>Action items</small></div>
@@ -117,9 +125,9 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
       ${head(4)}
       <h2>7 · Certification &amp; sign-off</h2>
       <div class="rp-sig3">
-        <div><small>Inspected by</small><div class="rp-sigline">${ins.signature ? `<img src="${ins.signature}" alt="Signature">` : ''}</div><b>${esc(ins.inspector || '[Inspector name]')}</b><span>Date: ${fmtDate(ins.date)}</span></div>
-        <div><small>Reviewed &amp; approved by</small><div class="rp-sigline"></div><b>[Engineer name], P.E.</b><span>License No. [_____]</span></div>
-        <div class="rp-due"><small>Next Cat. III due</small><b>${fmtDate(due)}</b></div>
+        ${sigBlock('Inspected by', insName, ins.signature, ins.inspectorStamp, `${ins.inspectorLicense ? `License No. ${esc(ins.inspectorLicense)} · ` : ''}Date: ${fmtDate(ins.date)}`)}
+        ${sigBlock('Checked &amp; approved by', rvName, rv?.signature, rv?.stamp, rv ? `${rv.license ? `License No. ${esc(rv.license)} · ` : ''}Date: ${fmtDate(rv.date)}` : 'License No. [_____]')}
+        <div class="rp-due"><small>Next Cat. III due</small><b>${fmtDate(due)}</b>${dd.cat4 ? `<small style="margin-top:8px">Next Cat. IV due</small><b>${fmtDate(dd.cat4)}</b>` : ''}</div>
       </div>
       ${foot}
     </section>
@@ -137,12 +145,12 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
           <div><small>Owner</small><b>${esc(r.contractor)}</b></div><div><small>Rig</small><b>Rig ${esc(r.name)}</b></div>
           <div><small>Mast S/N</small><b class="mono">${esc(r.mastSerial || '—')}</b></div><div><small>Substructure S/N</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
           <div><small>Rated static hook load</small><b>${r.hookLoad ?? '—'} kip</b></div><div><small>Rated rotary / setback</small><b>${r.rotaryLoad ?? '—'} / ${r.setbackLoad ?? '—'} kip</b></div>
-          <div><small>Date of inspection</small><b>${fmtDate(ins.date)}</b></div><div class="hi"><small>Next inspection due</small><b>${fmtDate(due)}</b></div>
+          <div><small>Date of inspection</small><b>${fmtDate(ins.date)}</b></div><div class="hi"><small>Next Cat. III due</small><b>${fmtDate(due)}</b>${dd.cat4 ? `<small style="margin-top:4px">Next Cat. IV due</small><b>${fmtDate(dd.cat4)}</b>` : ''}</div>
         </div>
         <div class="c-sigs">
-          <div><div class="rp-sigline">${ins.signature ? `<img src="${ins.signature}" alt="">` : ''}</div><b>${esc(ins.inspector || '[Inspector name]')}</b><span>Inspector</span></div>
-          <img class="c-seal" src="assets/seal.svg" alt="">
-          <div class="rt"><div class="rp-sigline"></div><b>[Engineer name], P.E.</b><span>Engineer of record</span></div>
+          ${sigBlock('', insName, ins.signature, ins.inspectorStamp, 'Inspector')}
+          ${sealSVG(ins.type, ins.date.slice(0, 4))}
+          <div class="rt">${sigBlock('', rvName, rv?.signature, rv?.stamp, 'Engineer of record').slice(5)}
         </div>
         <div class="c-foot"><span>Certificate No. <b class="mono">${esc(certNo)}</b></span><span>Valid only with inspection report ${esc(ins.id)} and while the structure remains unmodified.</span></div>
       </div></div>
@@ -172,12 +180,15 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   // photo log: checklist photos
   const shots = [];
   for (const [key, ids] of Object.entries(ins.photos)) {
-    const [part, ...k] = key.split(':'); const code = k.join(':').split(' ')[0];
-    ids.forEach((p) => { if (p && !shots.some((s) => s.p === p)) shots.push({ p, cap: `${part === 'mast' ? 'Mast' : 'Sub'} ${code}` }); });
+    const [part, ...k] = key.split(':'); const hdr = k.join(':'); const code = hdr.split(' ')[0];
+    const it = S.checklist[part].flatMap((sec) => sec.groups.flatMap((g) => g.items)).find((x) => x.key === hdr);
+    const rt = ins.ratings[key]; const note = ins.notes?.[key];
+    const cap = `${part === 'mast' ? 'Mast' : 'Sub'} ${code}${it && it.kind === 'rate' ? ` ${it.label}` : ''}${rt ? ` · ${rt}` : ''}${note ? ` — ${note}` : ''}`;
+    ids.forEach((p) => { if (p && !shots.some((s) => s.p === p)) shots.push({ p, cap }); });
   }
   if (shots.length) {
     const html = await Promise.all(shots.slice(0, 24).map(async (s) => `<figure><img src="${await photoURL(s.p)}" alt=""><figcaption>${esc(s.cap)}</figcaption></figure>`));
-    document.getElementById('rp-photos').innerHTML = `<h2>Photo log</h2><div class="rp-photos">${html.join('')}</div>`;
+    document.getElementById('rp-photos').innerHTML = `<h2>Checklist photos</h2><div class="rp-photos">${html.join('')}</div>`;
   }
 }
 
@@ -188,4 +199,19 @@ function commentsBlock(ins, S, esc) {
     if (it.kind === 'text' && t && t.trim()) rows.push(`<div><b>${part === 'mast' ? 'Mast' : 'Substructure'} · ${esc(sec.title)}:</b> ${esc(t)}</div>`);
   }
   return rows.length ? `<h2>Comments</h2><div class="rp-comments">${rows.join('')}</div>` : '';
+}
+
+// Small OpenStreetMap view, zoomed out far enough to show the county (zoom 8), with a pin on the rig.
+function osmMap(lat, lng) {
+  const z = 8; const n = 2 ** z;
+  const x = ((lng + 180) / 360) * n;
+  const y = ((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n;
+  const W = 440; const H = 170; const px = x * 256; const py = y * 256;
+  const x0 = Math.floor((px - W / 2) / 256); const y0 = Math.floor((py - H / 2) / 256);
+  const x1 = Math.floor((px + W / 2) / 256); const y1 = Math.floor((py + H / 2) / 256);
+  let tiles = '';
+  for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) {
+    tiles += `<img src="https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png" style="left:${tx * 256 - (px - W / 2)}px;top:${ty * 256 - (py - H / 2)}px" alt="" crossorigin="anonymous" onerror="this.closest('.rp-map').classList.add('off')">`;
+  }
+  return `<div class="rp-map" style="width:${W}px;height:${H}px">${tiles}<i class="pin"></i><span class="attr">© OpenStreetMap contributors</span></div>`;
 }

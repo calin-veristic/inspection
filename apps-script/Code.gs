@@ -54,6 +54,11 @@ function doPost(e) {
       case 'push': return json_(withLock_(() => push_(ss, b.tables)));
       case 'putPhoto': return json_(putPhoto_(c, b.path, b.data));
       case 'getPhoto': return json_(getPhoto_(ss, c, b.path, customer || null));
+      case 'idsExist': return json_(idsExist_(ss, b.ids || []));
+      case 'putIns': return json_(withLock_(() => putIns_(c, b.id, b.meta, b.json)));
+      case 'listIns': return json_(listIns_(c));
+      case 'getIns': return json_(getIns_(c, b.id));
+      case 'place': return json_(place_(b.url, b.lat, b.lng));
       default: return json_({ ok: false, error: 'Unknown action' });
     }
   } catch (err) {
@@ -195,6 +200,66 @@ function pathBelongsTo_(ss, path, contractor) {
     }
   }
   return false;
+}
+
+// ---------- ID safety ----------
+/** Which of these IDs are already used anywhere in the sheet (so RigCheck can pick new ones before its first send). */
+function idsExist_(ss, ids) {
+  const want = {}; ids.forEach((i) => { want[String(i)] = true; });
+  const found = {};
+  TABLES.forEach((n) => {
+    const sh = ss.getSheetByName(n); if (!sh || sh.getLastRow() < 2) return;
+    const h = headerMap_(sh); if (!('ID' in h.map)) return;
+    sh.getRange(2, h.map.ID + 1, sh.getLastRow() - 1, 1).getValues().forEach((r) => { if (want[String(r[0])]) found[String(r[0])] = n; });
+  });
+  return { ok: true, taken: found };
+}
+
+// ---------- shared inspections (for the engineer check) ----------
+// Each inspection is a JSON file in "RigCheck_Inspections" under the photo folder; a short summary rides in the
+// file description so the list is quick. Photos travel as RigCheck_Images/<photo id>.jpg via putPhoto/getPhoto.
+function insFolder_(c) { if (!c.photoFolder) throw new Error('PHOTO_FOLDER_ID not set — run setup()'); return subFolder_(c.photoFolder, 'RigCheck_Inspections', true); }
+function putIns_(c, id, meta, json) {
+  if (!/^[\w-]{4,40}$/.test(String(id))) throw new Error('Bad id');
+  const f = insFolder_(c); const name = id + '.json';
+  const old = f.getFilesByName(name);
+  if (old.hasNext()) { const file = old.next(); file.setContent(json); file.setDescription(JSON.stringify(meta || {})); }
+  else f.createFile(name, json, 'application/json').setDescription(JSON.stringify(meta || {}));
+  return { ok: true };
+}
+function listIns_(c) {
+  const out = []; const it = insFolder_(c).getFiles();
+  while (it.hasNext()) { const f = it.next(); try { out.push(Object.assign(JSON.parse(f.getDescription() || '{}'), { id: f.getName().replace(/\.json$/, ''), updated: f.getLastUpdated().getTime() })); } catch (e) { /* skip */ } }
+  return { ok: true, list: out };
+}
+function getIns_(c, id) {
+  const it = insFolder_(c).getFilesByName(String(id) + '.json');
+  if (!it.hasNext()) throw new Error('Not found');
+  return { ok: true, json: it.next().getBlob().getDataAsString() };
+}
+
+// ---------- places: Google Maps links → coordinates, coordinates → county ----------
+function place_(url, lat, lng) {
+  if (url) {
+    let u = String(url).trim();
+    if (!/^https:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|(www\.)?google\.[a-z.]+\/maps)/.test(u)) throw new Error('Not a Google Maps link');
+    for (let i = 0; i < 6 && /goo\.gl/.test(u); i++) {
+      const r = UrlFetchApp.fetch(u, { followRedirects: false, muteHttpExceptions: true });
+      const loc = r.getHeaders().Location || r.getHeaders().location; if (!loc) break; u = loc;
+    }
+    const m = /@(-?\d+\.\d+),(-?\d+\.\d+)/.exec(u) || /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/.exec(u) || /[?&](?:q|query|ll)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/.exec(decodeURIComponent(u));
+    if (!m) throw new Error('No coordinates in that link');
+    lat = Number(m[1]); lng = Number(m[2]);
+  }
+  let county = '', state = '';
+  try {
+    const g = Maps.newGeocoder().reverseGeocode(lat, lng);
+    ((g.results && g.results[0] && g.results[0].address_components) || []).forEach((a) => {
+      if (a.types.indexOf('administrative_area_level_2') >= 0) county = a.long_name;
+      if (a.types.indexOf('administrative_area_level_1') >= 0) state = a.short_name;
+    });
+  } catch (e) { /* geocoder quota: coordinates are still fine */ }
+  return { ok: true, lat: lat, lng: lng, county: county, state: state };
 }
 
 // ---------- one-time setup (run from the editor) ----------
