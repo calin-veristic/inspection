@@ -20,7 +20,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const sigBlock = (label, name, sig, stamp, sub, key = label) => {
     const rnd = seed(`${ins.id}:${key}`);
     const sr = (rnd() * 6 - 3).toFixed(1); const sx = Math.round(rnd() * 14); const sy = Math.round(rnd() * 6 - 3);
-    const tr = (rnd() * 24 - 12).toFixed(1); const tx = Math.round(80 + rnd() * 22); const ty = Math.round(-10 + rnd() * 14);
+    const tr = (rnd() * 24 - 12).toFixed(1); const tx = Math.round(38 + rnd() * 22); const ty = Math.round(-10 + rnd() * 14);
     return `<div><small>${label}</small><div class="rp-sigline">${sig ? `<img class="sig" style="transform:translate(${sx}px,${sy}px) rotate(${sr}deg)" src="${sig}" alt="Signature">` : ''}${stamp ? `<img class="stamp" style="left:${tx}%;bottom:${ty}px;transform:rotate(${tr}deg)" src="${stamp}" alt="PE stamp">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
   };
   const insName = esc(ins.inspector || '[Inspector name]') + (ins.inspectorLicense ? ', P.E.' : '');
@@ -48,7 +48,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     <a class="btn ghost" href="${back}">← Back</a>
     <span class="grow"></span>
     ${cert ? '<label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>' : '<span class="rp-opt">Report only — no certificate</span>'}
-    <button class="btn primary" onclick="window.print()">Print / Save as PDF</button>
+    <button class="btn primary" onclick="window.print()"><span class="wide-only">Print / Save as PDF</span><span class="narrow-only">Print / PDF</span></button>
   </div>
   <div class="rp">
     <!-- PAGE 1 -->
@@ -171,12 +171,13 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   </div>`;
 
   fitReport();
-  if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; });
+  if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; fitReport(); });
   else document.getElementById('cert').remove();
   if (certOnly) {
     app.querySelectorAll('.rp-page').forEach((el) => el.remove());
     document.querySelector('.rp-opt').remove();
     if (!cert) app.querySelector('.rp').insertAdjacentHTML('afterbegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
+    fitReport();
     return;
   }
 
@@ -235,12 +236,11 @@ function osmMap(lat, lng) {
 // Phones: scale the letter-size pages down to the screen width (pinch-zoom still works for detail).
 function fitReport() {
   const rp = document.querySelector('.rp'); if (!rp) return;
-  const page = rp.querySelector('.rp-page'); if (!page) return;
-  const fit = () => {
-    rp.style.zoom = ''; const w = page.offsetWidth + 24;
-    const z = Math.min(1, window.innerWidth / w);
-    rp.style.zoom = z < 1 ? String(z) : '';
-  };
-  fit();
+  // Fit the widest thing on screen (the certificate is landscape, 11in) to the phone's width.
+  rp.style.zoom = '';
+  const w = Math.max(0, ...[...rp.querySelectorAll('.rp-page, .rp-cert')].filter((el) => !el.hidden).map((el) => el.offsetWidth)) + 24;
+  if (w <= 24) return;
+  const z = Math.min(1, document.documentElement.clientWidth / w);
+  rp.style.zoom = z < 1 ? String(z) : '';
   if (!window.__rcFit) { window.__rcFit = true; window.addEventListener('resize', () => fitReport()); }
 }
