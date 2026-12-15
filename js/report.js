@@ -20,7 +20,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const sigBlock = (label, name, sig, stamp, sub, key = label) => {
     const rnd = seed(`${ins.id}:${key}`);
     const sr = (rnd() * 6 - 3).toFixed(1); const sx = Math.round(rnd() * 14); const sy = Math.round(rnd() * 6 - 3);
-    const tr = (rnd() * 24 - 12).toFixed(1); const tx = Math.round(38 + rnd() * 22); const ty = Math.round(-10 + rnd() * 14);
+    const tr = (rnd() * 24 - 12).toFixed(1); const tx = Math.round(80 + rnd() * 22); const ty = Math.round(-10 + rnd() * 14);
     return `<div><small>${label}</small><div class="rp-sigline">${sig ? `<img class="sig" style="transform:translate(${sx}px,${sy}px) rotate(${sr}deg)" src="${sig}" alt="Signature">` : ''}${stamp ? `<img class="stamp" style="left:${tx}%;bottom:${ty}px;transform:rotate(${tr}deg)" src="${stamp}" alt="PE stamp">` : ''}</div><b>${name}</b><span>${sub}</span></div>`;
   };
   const insName = esc(ins.inspector || '[Inspector name]') + (ins.inspectorLicense ? ', P.E.' : '');
