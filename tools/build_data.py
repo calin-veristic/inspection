@@ -141,6 +141,8 @@ for r in ws.iter_rows(min_row=2, values_only=True):
     if contractor in ('Test Contractor',) or d.get('Mast Serial Number') == 'something':
         continue
     rigs.append({
+        'series': (str(d.get('Series') or '').strip()) or None,
+        'modifier': (str(d.get('Modifier') or '').strip()),
         'id': d['ID'], 'contractor': contractor, 'name': rig_name(d['Rig Name']),
         'mastSerial': (d['Mast Serial Number'] or '').strip() if d['Mast Serial Number'] not in (None, 'NA') else '',
         'subSerial': (d['Substructure Serial Number'] or '').strip() if d['Substructure Serial Number'] not in (None, 'NA') else '',
@@ -155,6 +157,29 @@ for r in ws.iter_rows(min_row=2, values_only=True):
         'subHeight': num(d['Substructure Height [ft]']), 'subType': (d['Substructure Type'] or '').strip(),
     })
 rig_ids = {r['id'] for r in rigs}
+
+# ---------- rig series (A–E, BOSS, Conventional) ----------
+# Taken from the Series / Modifier columns of the Rigs tab when they are filled in;
+# otherwise worked out from the Cactus rig number. Same rule as js/presets.js.
+SERIES_RANGES = [(136, 139, 'A'), (140, 148, 'B'), (149, 155, 'C'), (156, 166, 'D'), (167, 172, 'E')]
+def default_series(contractor, name):
+    if contractor != 'Cactus Drilling':
+        return 'Conventional'
+    try:
+        n = int(float(re.sub(r'[^0-9.]', '', str(name)) or 'x'))
+    except ValueError:
+        return 'Conventional'
+    if 400 <= n < 500:
+        return 'BOSS'
+    for a, b, s in SERIES_RANGES:
+        if a <= n <= b:
+            return s
+    return 'Conventional'
+
+for r in rigs:
+    if not r['series']:
+        r['series'] = default_series(r['contractor'], r['name'])
+
 
 # ---------- history: latest inspection per rig ----------
 ins_ws = wb['Inspections']
@@ -187,7 +212,9 @@ for r in f_ws.iter_rows(min_row=2, values_only=True):
     d = dict(zip(fh, r))
     findings_by_insp[d['Inspection ID']].append({
         'id': d['ID'], 'part': d['Damage Type'], 'damage': d['Damage Description'],
-        'notes': d['Notes'], 'status': d['Status'] or 'Damaged'})
+        'notes': d['Notes'], 'status': d['Status'] or 'Damaged',
+        'remote': {k: v for k, v in (('location', d.get('Damage Location')), ('damage', d.get('Damage Picture')),
+                                     ('repair', d.get('Repair Picture'))) if v and str(v).strip()}})
 
 history = {}
 for iid, ins in inspections.items():
@@ -244,6 +271,16 @@ def texts(cl, row, part):
             out[f'{part}:{it["key"]}'] = str(v).strip()
     return out
 
+def photo_paths(cl, row, part):
+    out = {}
+    if not row:
+        return out
+    for it in item_list(cl, 'photo'):
+        paths = [str(row.get(k)).strip() for k in it['keys'] if row.get(k) and str(row.get(k)).strip()]
+        if paths:
+            out[f'{part}:{it["key"]}'] = paths
+    return out
+
 def yn(v):
     return v if isinstance(v, bool) else None
 
@@ -266,7 +303,8 @@ for iid, ins in inspections.items():
     fs = []
     for f in findings_by_insp.get(iid, []):
         fs.append({'id': f['id'], 'area': '', 'part': f['part'] or '', 'damage': f['damage'] or '',
-                   'location': f['notes'] or '', 'notes': '', 'status': 'Repaired' if f['status'] == 'Repaired' else 'Damaged'})
+                   'location': f['notes'] or '', 'notes': '', 'status': 'Repaired' if f['status'] == 'Repaired' else 'Damaged',
+                   'remote': f['remote']})
     t = texts(mast, mast_full.get(iid), 'mast'); t.update(texts(sub, sub_full.get(iid), 'sub'))
     past.append({
         'id': iid, 'rigId': rig['id'], 'rig': rig, 'type': ins['Inspection Type'] or '', 'date': iso(ins['Inspection Date']),
@@ -279,6 +317,7 @@ for iid, ins in inspections.items():
                        'subCompNums': yn(ins['Substructure Component Numbers Present']), 'subDrawings': yn(ins['Substructure Assembly Drawings Used in Inspection'])},
         'r': {'mast': encode(mast, mast_full.get(iid)), 'sub': encode(sub, sub_full.get(iid))},
         'text': t, 'findings': fs,
+        'rphotos': {**photo_paths(mast, mast_full.get(iid), 'mast'), **photo_paths(sub, sub_full.get(iid), 'sub')},
     })
 past.sort(key=lambda p: p['date'], reverse=True)
 

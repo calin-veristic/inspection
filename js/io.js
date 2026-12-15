@@ -1,11 +1,19 @@
 // Photos, export and import.
 import { db } from './db.js';
 import { RATING_INFO, uid, nextDue } from './model.js';
+import { remotePhoto, buildRows } from './appsheet.js';
 
 // ---------- photos ----------
 export async function savePhoto(file, inspectionId) {
   const blob = await shrink(file, 1600, 0.82);
   const p = { id: uid(), inspectionId, blob, created: Date.now(), name: file.name || 'photo.jpg' };
+  await db.put('photos', p);
+  return p.id;
+}
+
+/** Store an already-prepared image (e.g. a marked-up location photo). */
+export async function saveBlob(blob, inspectionId, name = 'photo.jpg') {
+  const p = { id: uid(), inspectionId, blob, created: Date.now(), name };
   await db.put('photos', p);
   return p.id;
 }
@@ -28,11 +36,14 @@ function shrink(file, max, q) {
 }
 
 const urlCache = new Map();
+export const PLACEHOLDER = 'assets/photo-placeholder.svg';
+// ids starting "remote:" are AppSheet paths (Findings_Images/…); they load through the Apps Script and are cached.
 export async function photoURL(id) {
   if (urlCache.has(id)) return urlCache.get(id);
-  const p = await db.get('photos', id);
-  if (!p) return '';
-  const u = URL.createObjectURL(p.blob);
+  let blob;
+  if (String(id).startsWith('remote:')) { blob = await remotePhoto(id.slice(7)); if (!blob) return PLACEHOLDER; }
+  else { const p = await db.get('photos', id); if (!p) return ''; blob = p.blob; }
+  const u = URL.createObjectURL(blob);
   urlCache.set(id, u);
   return u;
 }
@@ -100,11 +111,11 @@ export async function exportExcel(ins, checklist) {
     return [['ID', 'Rig ID No', 'Inspection ID', 'Drilling Contractor', 'Rig Name', ...headers], row];
   }
 
-  const findings = [['ID', 'Inspection ID', 'Drilling Contractor', 'Rig Name', 'Inspection Date', 'Damage Type', 'Damage Description',
-    'Damage Location', 'Damage Picture', 'Repair Picture', 'Notes', 'Status']];
-  ins.findings.forEach((f) => findings.push([f.id, ins.id, ins.rig.contractor, ins.rig.name, ins.date, f.part, f.damage,
-    f.location, (f.damagePhotos || []).map((p) => `${ins.id}_${p}.jpg`).join('; '), (f.repairPhotos || []).map((p) => `${ins.id}_${p}.jpg`).join('; '),
-    [f.area, f.notes].filter(Boolean).join(' — '), f.status]));
+  // Findings use the same layout and photo names as the AppSheet sync (Notes holds the location text).
+  const fh = ['ID', 'Inspection ID', 'Drilling Contractor', 'Rig Name', 'Inspection Date', 'Damage Type', 'Damage Description',
+    'Damage Location', 'Damage Picture', 'Repair Picture', 'Notes', 'Status'];
+  const { tables } = buildRows(JSON.parse(JSON.stringify(ins)), checklist);
+  const findings = [fh, ...tables.Findings.map((f) => fh.map((h) => f[h] ?? ''))];
 
   const wb = X.utils.book_new();
   X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(inspections), 'Inspections');

@@ -106,6 +106,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
         ${ins.findings.map((f, i) => `<tr><td><b>F-${i + 1}</b></td><td>${esc(f.area || '—')}</td><td>${esc(f.part || '—')}</td><td>${esc(f.damage || '—')}</td>
           <td>${esc(f.location || '')}${f.notes ? `<div class="rp-muted">${esc(f.notes)}</div>` : ''}</td>
           <td class="rt"><span class="rp-chip ${f.status === 'Repaired' ? 't-ok' : 't-x'}">${esc(f.status)}</span></td></tr>`).join('')}</tbody></table>` : '<p class="rp-muted">No findings recorded.</p>'}
+      <div id="rp-fphotos"></div>
       ${commentsBlock(ins, S, esc)}
       <div id="rp-photos"></div>
       ${foot}
@@ -156,15 +157,23 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     return;
   }
 
-  // photo log: findings photos first, then checklist issue photos
+  // finding photos: location (with marks) beside the close-up, one row per finding
+  const fRows = ins.findings.map((f, i) => ({ f, i, shots: [
+    f.locationPhoto && { p: f.locationPhoto, cap: 'Location' },
+    ...(f.damagePhotos || []).map((p, j) => ({ p, cap: j ? `Damage ${j + 1}` : 'Damage' })),
+    ...(f.repairPhotos || []).map((p) => ({ p, cap: 'Repair' })),
+  ].filter(Boolean) })).filter((r) => r.shots.length);
+  if (fRows.length) {
+    const html = await Promise.all(fRows.map(async (r) => `<div class="rp-frow"><div class="rp-fcap"><b>F-${r.i + 1}</b><span>${esc(r.f.part || '')} · ${esc(r.f.damage || '')}</span><small>${esc(r.f.location || '')}</small></div>
+      <div class="rp-fimgs">${(await Promise.all(r.shots.map(async (s) => `<figure><img src="${await photoURL(s.p)}" alt=""><figcaption>${esc(s.cap)}</figcaption></figure>`))).join('')}</div></div>`));
+    document.getElementById('rp-fphotos').innerHTML = `<h2>Finding photos</h2><div class="rp-fphotos">${html.join('')}</div>`;
+  }
+
+  // photo log: checklist photos
   const shots = [];
-  ins.findings.forEach((f, i) => {
-    (f.damagePhotos || []).forEach((p) => shots.push({ p, cap: `F-${i + 1} · ${f.part || ''} ${f.damage || ''} — damage` }));
-    (f.repairPhotos || []).forEach((p) => shots.push({ p, cap: `F-${i + 1} — repair` }));
-  });
   for (const [key, ids] of Object.entries(ins.photos)) {
     const [part, ...k] = key.split(':'); const code = k.join(':').split(' ')[0];
-    ids.forEach((p) => { if (!shots.some((s) => s.p === p)) shots.push({ p, cap: `${part === 'mast' ? 'Mast' : 'Sub'} ${code}` }); });
+    ids.forEach((p) => { if (p && !shots.some((s) => s.p === p)) shots.push({ p, cap: `${part === 'mast' ? 'Mast' : 'Sub'} ${code}` }); });
   }
   if (shots.length) {
     const html = await Promise.all(shots.slice(0, 24).map(async (s) => `<figure><img src="${await photoURL(s.p)}" alt=""><figcaption>${esc(s.cap)}</figcaption></figure>`));

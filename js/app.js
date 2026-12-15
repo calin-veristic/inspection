@@ -3,8 +3,12 @@ import { db, kvGet, kvSet, persist } from './db.js';
 import {
   RATING_INFO, ISSUE, ACTION, MAST_POSITIONS, SUB_POSITIONS, INSPECTION_TYPES, AREAS, LOCATION_CHIPS,
   newInspection, stats, result, nextDue, issues, rigTitle, fmtDate, uid, today, rateItems,
+  reapplyDefaults, setSection, defaultSectionsOff,
 } from './model.js';
-import { savePhoto, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
+import { savePhoto, saveBlob, photoURL, exportPackage, importPackage, exportExcel } from './io.js';
+import { SERIES, MODIFIERS, ROCKET, defaultSeries, seriesOf as rigSeries, seriesLabel } from './presets.js';
+import { openMarkup, renderMarked } from './markup.js';
+import { setBundleConfig, getConfig, saveConfig, ping, sendInspection, cacheStats, clearCache } from './appsheet.js';
 import { renderReport } from './report.js';
 import { unlockSaved, unlock, signOut } from './crypto.js';
 
@@ -33,7 +37,10 @@ const I = {
   rows: '<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/>',
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="7" rx="1"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
-  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/>',
+  pen: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>', send: '<path d="M4 12l16-8-6 16-2-6z"/>', sig: '<path d="M3 17c3-3 4-9 6-9s0 9 3 9 3-5 5-5 2 3 4 3"/>',
 };
 const logoImg = (cls = '') => `<img src="assets/logo-white.png" alt="Veristic Manufacturing" class="logo-img on-dark ${cls}"><img src="assets/logo-full.png" alt="Veristic Manufacturing" class="logo-img on-light ${cls}">`;
 const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
@@ -55,6 +62,7 @@ async function start(data) {
   const userRigs = role === 'admin' ? await db.all('rigs') : [];
   Object.assign(S, { role, customer: data.contractor || null, displayName: data.displayName || '',
     checklist: data.checklist, rigs: [...data.rigs, ...userRigs], history: data.history, damage: data.damage, past: data.past, pastCache: {} });
+  setBundleConfig(data.appsheet);
   document.body.classList.toggle('customer', role === 'customer');
   persist();
   route();
@@ -118,6 +126,7 @@ async function route() {
   }
   if (S.role === 'customer') return renderCustomerHome();   // customers only get the portal
   if (parts[0] === 'new') return renderNew();
+  if (parts[0] === 'settings') return renderSettings();
   if (parts[0] === 'add-rig') return renderAddRig();
   if (parts[0] === 'i' && parts[1]) {
     if (!S.ins || S.ins.id !== parts[1]) {
@@ -139,6 +148,7 @@ function topbar(inner = '') {
     <a class="brand" href="#/">${logoImg()}<span><b>${CONFIG.appName}</b><small>${S.role === 'customer' ? esc(S.displayName) + ' · portal' : CONFIG.standard + ' inspections'}</small></span></a>
     <div class="top-actions">${inner}
       <a class="btn ghost sm hide-xs" href="#/records">${icon('list')} Records</a>
+      ${S.role === 'admin' ? `<a class="iconbtn" href="#/settings" aria-label="Settings" title="Settings">${icon('gear')}</a>` : ''}
       <span class="net" id="net"></span>
       <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
       <button class="iconbtn" data-act="signout" aria-label="Sign out" title="Sign out">${icon('lock')}</button>
@@ -251,7 +261,7 @@ function renderNew() {
       const h = S.history[r.id];
       return `<button class="card rig-card" data-act="start-rig" data-rig="${esc(r.id)}">
         <div class="rig-no"><small>Rig</small>${esc(r.name)}</div>
-        <div class="rig-info"><b>${esc(r.contractor)}</b>
+        <div class="rig-info"><b>${esc(r.contractor)} <span class="schip">${esc(seriesLabel(rigSeries(r)))}${r.modifier ? ` · ${esc(r.modifier)}` : ''}</span></b>
           <span class="muted sm">${[r.mastType, r.subType, r.hookLoad ? `${r.hookLoad} kip` : ''].filter(Boolean).map(esc).join(' · ') || 'Specs not recorded'}</span>
           <span class="mono sm">${esc(r.mastSerial || '—')} / ${esc(r.subSerial || '—')}</span></div>
         <div class="rig-last">${h ? `<small>Last ${esc(h.type)}</small>${fmtDate(h.date)}` : '<small>No history</small>'}</div>
@@ -269,12 +279,13 @@ async function startRig(rigId) {
   S.ins = ins; S.openSec = {};
   const n = Object.keys(ins.auto).length;
   go(`#/i/${ins.id}/setup`);
-  setTimeout(() => toast(`${n} items pre-set to N/A${ins.carried.length ? ` · ${ins.carried.length} open findings carried forward` : ''}`, 4200), 300);
+  setTimeout(() => toast(`${seriesLabel(rigSeries(rig))}: ${ins.sectionsOff.length} sections off · ${n} items pre-set to N/A${ins.carried.length ? ` · ${ins.carried.length} open findings carried forward` : ''}`, 4600), 300);
 }
 
 // ---------- ADD RIG ----------
 const RIG_FIELDS = [
   ['contractor', 'Drilling contractor', 'text'], ['name', 'Rig name / number', 'text'],
+  ['series', 'Series (sets the default sections)', `select:${SERIES.join(',')}`], ['modifier', 'Modifier', `select:${MODIFIERS.join(',')}`],
   ['mastSerial', 'Mast serial no.', 'text'], ['subSerial', 'Substructure serial no.', 'text'],
   ['hookLoad', 'Hook load (kip)', 'number'], ['rotaryLoad', 'Rotary load (kip)', 'number'], ['setbackLoad', 'Setback load (kip)', 'number'],
   ['mastMfr', 'Mast manufacturer', 'text'], ['mastDate', 'Mast date of manufacture', 'date'], ['clearHeight', 'Clear height (ft)', 'number'],
@@ -297,6 +308,7 @@ function renderAddRig() {
   app.innerHTML = `${topbar()}<main class="wrap">
     <a class="back" href="#/new">${icon('back')} Pick a rig</a>
     <h1 class="page-title">Add a rig</h1>
+    <p class="muted sm">Leave Series blank and it's worked out from the rig number (Cactus 136–172 and 400s are Rocket rigs; everything else is Conventional).</p>
     <form id="rigform" class="card form-grid">${RIG_FIELDS.map((f) => fieldInput(f, '', (k) => `name="${k}" ${k === 'contractor' || k === 'name' ? 'required' : ''}`)).join('')}
       <button class="btn primary block span2" type="submit">Save rig and start inspection</button></form></main>`;
   netPill();
@@ -304,6 +316,7 @@ function renderAddRig() {
     e.preventDefault();
     const fd = new FormData(e.target); const rig = { id: uid() };
     for (const [k, , type] of RIG_FIELDS) { const v = fd.get(k); rig[k] = type === 'number' ? (v === '' ? null : Number(v)) : (v || ''); }
+    if (!rig.series) rig.series = defaultSeries(rig);
     await db.put('rigs', rig); S.rigs.push(rig);
     startRig(rig.id);
   });
@@ -368,6 +381,7 @@ function setupTab() {
     <div class="card-head"><h2>Rig</h2><button class="btn ghost sm" data-act="edit-rig">${S.editRig ? 'Done' : 'Edit specs'}</button></div>
     ${S.editRig ? `<div class="form-grid">${RIG_FIELDS.map((f) => fieldInput(f, r[f[0]], (k) => `data-bind="rig.${k}" data-type="${f[2]}"`)).join('')}</div>` : `
     <div class="specs">
+      <div class="span2"><small>Rig type</small><b>${esc(seriesLabel(rigSeries(r)))}${r.modifier ? ` · ${esc(r.modifier)}` : ''}${r.series ? '' : ' <span class="muted sm">(from rig number)</span>'}</b></div>
       <div><small>Mast S/N</small><b class="mono">${esc(r.mastSerial || '—')}</b></div>
       <div><small>Substructure S/N</small><b class="mono">${esc(r.subSerial || '—')}</b></div>
       <div><small>Mast</small><b>${esc([r.mastType, r.clearHeight ? `${r.clearHeight} ft clear` : ''].filter(Boolean).join(' · ') || '—')}</b></div>
@@ -394,6 +408,8 @@ function setupTab() {
       <button class="btn ghost sm" data-act="gps">${ins.gps ? 'Recapture' : 'Capture GPS'}</button></div>
   </section>
 
+  ${sectionsCard()}
+
   <section class="card">
     <h2>Conditions</h2>
     <div class="field"><span>Mast position</span>${seg('conditions.mastPosition', MAST_POSITIONS, c.mastPosition)}</div>
@@ -408,6 +424,23 @@ function setupTab() {
     </div>
   </section>
   <a class="btn primary block xl" href="#/i/${ins.id}/mast">Start mast checklist ${icon('next')}</a>`;
+}
+
+function sectionsCard() {
+  const ins = S.ins; const off = new Set(ins.sectionsOff || []); const ser = rigSeries(ins.rig);
+  const def = new Set(defaultSectionsOff(ins.rig));
+  const changed = [...off].some((x) => !def.has(x)) || [...def].some((x) => !off.has(x));
+  const chips = (part) => S.checklist[part].filter((sec) => sec.groups.some((g) => g.items.some((it) => it.kind === 'rate'))).map((sec) => {
+    const id = `${part}:${sec.no}`; const on = !off.has(id);
+    return `<button type="button" class="sec-chip ${on ? 'on' : 'off'}" data-act="sec-switch" data-part="${part}" data-no="${esc(sec.no)}" aria-pressed="${on}">
+      <i>${on ? icon('check') : icon('x')}</i><span><b>${esc(sec.no)}</b> ${esc(sec.title)}</span></button>`;
+  }).join('');
+  return `<section class="card">
+    <div class="card-head"><h2>Sections</h2>${changed ? `<button class="btn ghost sm" data-act="sec-defaults">Reset to ${esc(seriesLabel(ser))} defaults</button>` : ''}</div>
+    <p class="muted sm">${off.size} section${off.size === 1 ? '' : 's'} off for this ${esc(seriesLabel(ser))} rig${ROCKET.has(ser) ? '' : ' (conventional rigs start with everything on — switch off what this rig doesn’t have)'}. Tap any section to switch it on or off; switched-off sections are recorded as N/A.</p>
+    <h3 class="grp">Mast</h3><div class="sec-chips">${chips('mast')}</div>
+    <h3 class="grp">Substructure</h3><div class="sec-chips">${chips('sub')}</div>
+  </section>`;
 }
 
 // ----- Checklist tab -----
@@ -428,6 +461,12 @@ function checklistTab(part) {
 
 function sectionCard(part, sec, s) {
   const open = !!S.openSec[sec.id];
+  const isOff = (S.ins.sectionsOff || []).includes(`${part}:${sec.no}`);
+  if (isOff) {
+    return `<section class="sec off" id="sec-${sec.id}"><div class="sec-head">
+      <span class="sec-no">${esc(sec.no)}</span><span class="sec-t"><b>${esc(sec.title)}</b><small class="muted">Switched off · recorded as N/A</small></span>
+      <button class="btn ghost sm" data-act="sec-switch" data-part="${part}" data-no="${esc(sec.no)}">Switch on</button></div></section>`;
+  }
   const pct = s.total ? Math.round((s.done / s.total) * 100) : 100;
   const tone = s.worst ? RATING_INFO[s.worst].tone : 'none';
   return `<section class="sec ${open ? 'open' : ''}" id="sec-${sec.id}">
@@ -530,7 +569,7 @@ function findingsTab() {
         <span class="muted sm">${esc([f.area, f.location].filter(Boolean).join(' · ') || 'No location')}</span>
         ${f.carriedFrom ? '<span class="tag hint">carried forward</span>' : ''}</div>
       <div class="f-side"><span class="chip ${f.status === 'Repaired' ? 'ok' : 'x'}">${esc(f.status)}</span>
-        ${(f.damagePhotos || [])[0] ? `<img class="f-thumb" data-src="${f.damagePhotos[0]}" alt="">` : ''}</div>
+        ${f.locationPhoto || (f.damagePhotos || [])[0] ? `<img class="f-thumb" data-src="${f.locationPhoto || f.damagePhotos[0]}" alt="">` : ''}</div>
     </button>`).join('') : '<div class="empty">No findings yet. Log damaged components here, or use “Log as finding” on any X-rated checklist item.</div>'}`;
 }
 
@@ -548,20 +587,30 @@ function findingSheet(f) {
       <div class="field"><span>Location</span><input type="text" id="f-loc" value="${esc(f.location || '')}" placeholder="e.g. Upper section, DS, girt level 3">
         <div class="chips scroll small">${LOCATION_CHIPS.map((c) => `<button type="button" class="chip-btn" data-sact="loc" data-v="${c}">+ ${c.trim()}</button>`).join('')}</div></div>
       <label class="field"><span>Notes</span><textarea id="f-notes" rows="3" placeholder="Size, extent, recommended repair">${esc(f.notes || '')}</textarea></label>
-      <div class="field"><span>Damage photos</span><div class="photos" id="f-dp"></div></div>
+      <div class="field"><span>Location photo <small class="muted">wide shot · mark where the damage is · optional</small></span><div class="pslot" id="f-ph-loc"></div></div>
+      <div class="field"><span>Damage photo <small class="muted">close-up · optional</small></span><div class="pslot" id="f-ph-damagePhotos"></div></div>
       <div class="field"><span>Status</span><div class="seg"><button type="button" class="${f.status !== 'Repaired' ? 'on no' : ''}" data-sact="status" data-v="Damaged">Damaged</button><button type="button" class="${f.status === 'Repaired' ? 'on yes' : ''}" data-sact="status" data-v="Repaired">Repaired</button></div></div>
-      <div class="field" ${f.status === 'Repaired' ? '' : 'hidden'} id="f-rp-wrap"><span>Repair photos</span><div class="photos" id="f-rp"></div></div>
+      <div class="field" ${f.status === 'Repaired' ? '' : 'hidden'} id="f-rp-wrap"><span>Repair photo <small class="muted">optional</small></span><div class="pslot" id="f-ph-repairPhotos"></div></div>
       ${f.linked ? `<div class="muted sm">Linked to checklist item ${esc(f.linked.split(':').slice(1).join(':'))}</div>` : ''}
     </div>
     <div class="sheet-foot">${f._new ? '' : `<button class="btn ghost danger" data-sact="delete">${icon('trash')} Delete</button>`}<button class="btn primary grow" data-sact="save">Save finding</button></div>
   </div>`;
   document.body.appendChild(sheet);
   requestAnimationFrame(() => sheet.classList.add('in'));
+  const pick = (slot) => `<div class="pick"><button type="button" class="btn ghost sm" data-sact="photo" data-slot="${slot}" data-src="camera">${icon('cam')} Camera</button>
+    <button type="button" class="btn ghost sm" data-sact="photo" data-slot="${slot}" data-src="gallery">${icon('img')} Gallery</button></div>`;
   const drawPhotos = () => {
-    for (const [elId, field] of [['f-dp', 'damagePhotos'], ['f-rp', 'repairPhotos']]) {
+    const loc = $('#f-ph-loc', sheet);
+    loc.innerHTML = f.locationPhoto
+      ? `<div class="pshot"><button type="button" class="pimg" data-sact="view" data-id="${f.locationPhoto}"><img data-src="${f.locationPhoto}" alt="Location photo"></button>
+          <div class="pbtns">${String(f.locationPhoto).startsWith('remote:') ? '' : `<button type="button" class="btn ghost sm" data-sact="markup">${icon('pen')} ${f.locationMarks?.length ? 'Edit marks' : 'Mark up'}</button>`}
+          <button type="button" class="btn ghost sm" data-sact="photo" data-slot="loc" data-src="camera">${icon('cam')} Retake</button>
+          <button type="button" class="btn ghost sm" data-sact="photo" data-slot="loc" data-src="gallery">${icon('img')} Replace</button>
+          <button type="button" class="btn ghost sm danger" data-sact="rm-photo" data-slot="loc">${icon('trash')}</button></div></div>`
+      : pick('loc');
+    for (const field of ['damagePhotos', 'repairPhotos']) {
       const ids = f[field] || [];
-      $(`#${elId}`, sheet).innerHTML = ids.map((p) => `<span class="thumb"><img data-src="${p}" alt=""></span>`).join('')
-        + `<button type="button" class="thumb add" data-act="add-photo" data-target="finding:${field}">${icon('cam')}</button>`;
+      $(`#f-ph-${field}`, sheet).innerHTML = `${ids.length ? `<div class="photos">${ids.map((p) => `<span class="thumb"><img data-src="${p}" alt=""><button type="button" class="tx" data-sact="rm-photo" data-slot="${field}" data-id="${p}" aria-label="Remove photo">${icon('x')}</button></span>`).join('')}</div>` : ''}${pick(field)}`;
     }
     hydrateThumbs(sheet);
   };
@@ -573,6 +622,14 @@ function findingSheet(f) {
     const b = e.target.closest('[data-sact]'); if (!b) return;
     const a = b.dataset.sact; const v = b.dataset.v;
     if (a === 'close') return close();
+    if (a === 'photo') { photoTarget = `finding:${b.dataset.slot}`; (b.dataset.src === 'camera' ? camInput : fileInput).multiple = b.dataset.slot !== 'loc'; (b.dataset.src === 'camera' ? camInput : fileInput).click(); return; }
+    if (a === 'markup') { markupLocation(f, drawPhotos); return; }
+    if (a === 'view') { viewPhoto(b.dataset.id, null); return; }
+    if (a === 'rm-photo') {
+      if (b.dataset.slot === 'loc') { f.locationPhoto = null; f.locationOriginal = null; f.locationMarks = []; }
+      else f[b.dataset.slot] = (f[b.dataset.slot] || []).filter((x) => x !== b.dataset.id);
+      drawPhotos(); return;
+    }
     if (a === 'area' || a === 'part' || a === 'damage' || a === 'status') {
       f[a] = v;
       $$(`[data-sact="${a}"]`, sheet).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
@@ -636,6 +693,8 @@ function reviewTab(st) {
     ? `<button class="btn ghost" data-act="reopen">Reopen for edits</button>`
     : `<button class="btn primary xl" data-act="complete">${icon('check')} Mark inspection complete</button>`}
     <a class="btn ${ins.status === 'complete' ? 'primary' : 'ghost'}" href="#/i/${ins.id}/report">${icon('doc')} Report &amp; certificate</a>
+    ${S.role === 'admin' ? `<button class="btn ghost" data-act="send-appsheet">${icon('send')} Send to AppSheet <span class="tag">TEST</span></button>
+      ${ins.appsheet?.sentAt ? `<span class="muted sm sent-note">Last sent ${new Date(ins.appsheet.sentAt).toLocaleString()} to “${esc(ins.appsheet.sheet || 'TEST sheet')}”. Sending again replaces those rows.</span>` : ''}` : ''}
     <button class="btn ghost" data-act="export-xlsx">${icon('down')} Excel (workbook format)</button>
     <button class="btn ghost" data-act="export-pkg">${icon('down')} Backup file</button>
     <button class="btn ghost danger" data-act="delete-ins">${icon('trash')} Delete inspection</button>
@@ -676,20 +735,47 @@ function setPath(obj, path, v) {
 
 // ---------- events ----------
 let photoTarget = null;
+// Two pickers: the gallery one (no "capture") lets phones offer camera OR photo library; the camera one opens the camera.
 const fileInput = document.createElement('input');
-fileInput.type = 'file'; fileInput.accept = 'image/*'; fileInput.multiple = true; fileInput.setAttribute('capture', 'environment');
-fileInput.addEventListener('change', async () => {
-  const files = [...fileInput.files]; fileInput.value = '';
+fileInput.type = 'file'; fileInput.accept = 'image/*'; fileInput.multiple = true;
+const camInput = document.createElement('input');
+camInput.type = 'file'; camInput.accept = 'image/*'; camInput.setAttribute('capture', 'environment');
+async function onPicked(input) {
+  const files = [...input.files]; input.value = '';
   if (!files.length || !photoTarget) return;
-  const ids = []; for (const f of files) ids.push(await savePhoto(f, S.ins.id));
   const [kind, a] = photoTarget.split(':');
+  if (kind === 'finding' && a === 'loc' && S.sheetFinding) {
+    const f = S.sheetFinding.f; const id = await savePhoto(files[0], S.ins.id);
+    f.locationOriginal = id; f.locationPhoto = id; f.locationMarks = [];
+    S.sheetFinding.drawPhotos();
+    markupLocation(f, S.sheetFinding.drawPhotos);
+    return;
+  }
+  const ids = []; for (const f of files) ids.push(await savePhoto(f, S.ins.id));
   if (kind === 'item') {
     const key = S.itemIndex[+a]; S.ins.photos[key] = [...(S.ins.photos[key] || []), ...ids]; save(); rerenderItem(+a);
   } else if (kind === 'finding' && S.sheetFinding) {
     const f = S.sheetFinding.f; f[a] = [...(f[a] || []), ...ids]; S.sheetFinding.drawPhotos();
   }
   toast(`${ids.length} photo${ids.length > 1 ? 's' : ''} saved`);
-});
+}
+fileInput.addEventListener('change', () => onPicked(fileInput));
+camInput.addEventListener('change', () => onPicked(camInput));
+
+/** Open the mark-up editor on the untouched original; save the marked copy as the finding's location photo. */
+async function markupLocation(f, redraw) {
+  const orig = await db.get('photos', f.locationOriginal || f.locationPhoto);
+  if (!orig) { toast('Photo not found on this device'); return; }
+  const res = await openMarkup(orig.blob, f.locationMarks || []);
+  if (!res) return;
+  f.locationOriginal = orig.id; f.locationMarks = res.marks;
+  if (res.marks.length) {
+    const old = f.locationPhoto !== orig.id ? f.locationPhoto : null;
+    f.locationPhoto = await saveBlob(await renderMarked(orig.blob, res.marks), S.ins.id, 'location-marked.jpg');
+    if (old) db.del('photos', old);
+  } else f.locationPhoto = orig.id;
+  redraw(); toast(res.marks.length ? 'Marks saved' : 'Saved without marks');
+}
 
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]'); if (!b || b.closest('.sheet') && !['add-photo'].includes(b.dataset.act)) return;
@@ -724,6 +810,24 @@ document.addEventListener('click', async (e) => {
       buzz(); save(); break;
     }
     case 'edit-rig': S.editRig = !S.editRig; renderInspection(); break;
+    case 'sec-switch': {
+      const on = (ins.sectionsOff || []).includes(`${d.part}:${d.no}`);
+      const sec = S.checklist[d.part].find((x) => x.no === d.no);
+      if (!on) {
+        const rated = sec.groups.flatMap((g) => g.items).filter((it) => it.kind === 'rate' && ins.ratings[`${d.part}:${it.key}`] && !ins.auto[`${d.part}:${it.key}`] && ins.ratings[`${d.part}:${it.key}`] !== 'NA').length;
+        if (rated && !confirm(`${rated} item(s) in “${sec.title}” are already rated. Switch the section off anyway? Rated items keep their rating.`)) break;
+      }
+      const n = setSection(ins, S.checklist, d.part, d.no, on);
+      save(); renderInspection(); toast(on ? `${sec.title} switched on · ${n} items to rate` : `${sec.title} switched off · ${n} items set to N/A`); break;
+    }
+    case 'sec-defaults': {
+      ins.sectionsOff = defaultSectionsOff(ins.rig); const n = reapplyDefaults(ins, S.checklist);
+      save(); renderInspection(); toast(`${seriesLabel(rigSeries(ins.rig))} defaults applied · ${n} items N/A`); break;
+    }
+    case 'send-appsheet': sendToAppSheet(b); break;
+    case 'as-save': await saveSettings(); break;
+    case 'as-test': await saveSettings(true); break;
+    case 'as-clear-cache': await clearCache(); toast('Photo cache cleared'); renderSettings(); break;
     case 'gps':
       if (!navigator.geolocation) { toast('GPS not available on this device'); break; }
       b.textContent = 'Locating…';
@@ -802,6 +906,10 @@ document.addEventListener('input', (e) => {
     let v = t.value; if (t.dataset.type === 'number') v = v === '' ? null : Number(v);
     setPath(S.ins, t.dataset.bind, v);
     if (t.dataset.bind === 'inspector') kvSet('inspector', v);
+    if (t.dataset.bind === 'rig.series') {
+      S.ins.sectionsOff = defaultSectionsOff(S.ins.rig); const n = reapplyDefaults(S.ins, S.checklist);
+      toast(`Now ${seriesLabel(rigSeries(S.ins.rig))}: defaults re-applied · ${n} items N/A (your ratings kept)`, 4200);
+    }
     save();
   } else if (t.dataset.bindNote !== undefined) { S.ins.notes[S.itemIndex[+t.dataset.bindNote]] = t.value; save(); }
   else if (t.dataset.bindText !== undefined) { S.ins.text[S.itemIndex[+t.dataset.bindText]] = t.value; save(); }
@@ -831,13 +939,72 @@ function nextUnrated(part) {
 async function viewPhoto(id, key) {
   const url = await photoURL(id);
   const w = document.createElement('div'); w.className = 'lightbox';
-  w.innerHTML = `<img src="${url}" alt=""><div class="lb-bar"><button class="btn ghost" data-lb="del">${icon('trash')} Remove</button><button class="btn primary" data-lb="close">Close</button></div>`;
+  w.innerHTML = `<img src="${url}" alt=""><div class="lb-bar">${key ? `<button class="btn ghost" data-lb="del">${icon('trash')} Remove</button>` : ''}<button class="btn primary" data-lb="close">Close</button></div>`;
   document.body.appendChild(w);
   w.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-lb]')?.dataset.lb;
     if (a === 'del' && key) { S.ins.photos[key] = (S.ins.photos[key] || []).filter((p) => p !== id); await db.del('photos', id); save(); rerenderItem(S.itemIndex.indexOf(key)); }
     if (a || e.target === w) w.remove();
   });
+}
+
+// ---------- APPSHEET ----------
+async function sendToAppSheet(btn) {
+  const ins = S.ins; const c = await getConfig();
+  if (!c.url || !c.key) { toast('Set up the AppSheet link first (Settings)'); go('#/settings'); return; }
+  const st = stats(ins, S.checklist);
+  const msg = `Send Rig ${ins.rig.name} (${fmtDate(ins.date)}) to the TEST AppSheet sheet?\n\n`
+    + `${ins.status === 'complete' ? 'Status: Complete' : 'Status: In progress (not marked complete yet)'} · ${st.done}/${st.total} items rated · ${ins.findings.length} findings.\n`
+    + `${ins.appsheet?.sentAt ? 'It was sent before — those rows will be replaced, not duplicated.' : 'New rows will be added.'}`;
+  if (!confirm(msg)) return;
+  if (!navigator.onLine) { toast('You are offline — send once you have signal'); return; }
+  const label = btn.innerHTML; btn.disabled = true;
+  try {
+    const res = await sendInspection(ins, S.checklist, (m) => { btn.textContent = m; });
+    await save(true);
+    toast(`Sent to “${res.sheet}”: ${res.written.join(', ')} · ${res.photos} photos`, 6000);
+    renderInspection();
+  } catch (err) { toast(`Not sent: ${err.message}`, 6000); btn.innerHTML = label; btn.disabled = false; }
+}
+
+async function renderSettings() {
+  if (S.role !== 'admin') { go('#/'); return; }
+  const c = await getConfig(); const cs = await cacheStats();
+  app.innerHTML = `${topbar()}<main class="wrap">
+    <a class="back" href="#/">${icon('back')} Inspections</a>
+    <h1 class="page-title">Settings</h1>
+    <section class="card">
+      <div class="card-head"><h2>AppSheet link</h2><span class="tag">${esc(c.mode)}</span></div>
+      <p class="muted sm">Connects to the Google Apps Script attached to the <b>TEST</b> copy of the AppSheet sheet (see <span class="mono">apps-script/SETUP.md</span>). Saved on this device only.</p>
+      <div class="form-grid">
+        <label class="field span2"><span>Script web app URL</span><input id="as-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url)}" autocomplete="off"></label>
+        <label class="field"><span>Access key</span><input id="as-key" type="password" value="${esc(c.key)}" autocomplete="off" placeholder="API_KEY from the script"></label>
+        <label class="field"><span>Inspector email for AppSheet</span><input id="as-email" type="email" value="${esc(c.inspectorEmail)}" placeholder="you@veristic.com"></label>
+      </div>
+      <div class="field"><span>Sheet</span><div class="seg"><button class="on">TEST</button><button disabled title="Locked until testing is signed off">Live 🔒</button></div>
+        <small class="muted">Live stays locked until the TEST sheet has been checked. Unlocking it is a code change, on purpose.</small></div>
+      <div class="actions row"><button class="btn primary" data-act="as-save">Save</button><button class="btn ghost" data-act="as-test">Save &amp; test connection</button></div>
+      <div id="as-result" class="muted sm"></div>
+    </section>
+    <section class="card">
+      <h2>AppSheet photos on this device</h2>
+      <p class="muted sm">Photos from past AppSheet inspections are downloaded the first time a report shows them, then kept here for offline use.</p>
+      <p><b>${cs.count}</b> photos · ${(cs.bytes / 1048576).toFixed(1)} MB</p>
+      <button class="btn ghost sm" data-act="as-clear-cache">Clear photo cache</button>
+    </section>
+  </main>`;
+  netPill();
+}
+
+async function saveSettings(test) {
+  const c = { ...(await getConfig()), url: $('#as-url').value.trim(), key: $('#as-key').value.trim(), inspectorEmail: $('#as-email').value.trim(), mode: 'TEST' };
+  await saveConfig(c); toast('Saved');
+  if (!test) return;
+  const out = $('#as-result'); out.textContent = 'Testing…';
+  try {
+    const r = await ping();
+    out.innerHTML = `<span class="ok-text">Connected</span> to <b>${esc(r.sheet)}</b> (${esc(r.mode)}) · tabs: ${esc(r.tabs.join(', '))} · photo folder: ${esc(r.photoFolder)}${r.readFolder ? ` · reading AppSheet photos from: ${esc(r.readFolder)}` : ' · AppSheet photo folder not set yet'}`;
+  } catch (err) { out.innerHTML = `<span class="err-text">Not connected:</span> ${esc(err.message)}`; }
 }
 
 // ---------- CUSTOMER PORTAL HOME ----------
@@ -850,12 +1017,7 @@ const STATUS = {
 };
 const RES_LABEL = { ok: 'Fit', m: 'Conditions', x: 'Not fit' };
 
-function seriesOf(rig) {
-  const sn = String(rig.mastSerial || rig.subSerial || '').replace(/\s*[‐-―-]\s*/g, '-').trim();
-  if (!sn) return 'Not recorded';
-  for (const [re, label] of CONFIG.seriesRules) if (re.test(sn)) return label;
-  return 'Other';
-}
+function seriesOf(rig) { return seriesLabel(rigSeries(rig)); }
 
 function rigStatus() {
   const now = Date.now();
@@ -1005,7 +1167,11 @@ function pastInspection(id) {
     const codes = p.r[part] || '';
     rateItems(S.checklist, part).forEach((it, i) => { const v = CODE_TO[codes[i]]; if (v) ratings[`${part}:${it.key}`] = v; });
   }
-  const ins = { ...p, ratings, notes: {}, photos: {}, auto: {}, hints: {}, carried: [], signature: null, source: 'Workbook' };
+  // AppSheet photos are referenced by path ("remote:Findings_Images/…") and load through the Apps Script when connected.
+  const R = (x) => (x ? `remote:${x}` : null);
+  const photos = Object.fromEntries(Object.entries(p.rphotos || {}).map(([k, v]) => [k, v.map(R)]));
+  const findings = p.findings.map((f) => ({ ...f, locationPhoto: R(f.remote?.location), damagePhotos: f.remote?.damage ? [R(f.remote.damage)] : [], repairPhotos: f.remote?.repair ? [R(f.remote.repair)] : [] }));
+  const ins = { ...p, findings, ratings, notes: {}, photos, auto: {}, hints: {}, carried: [], signature: null, source: 'Workbook' };
   S.pastCache[id] = ins;
   return ins;
 }

@@ -100,7 +100,8 @@ signs that login out on every device the next time it's online.
 | Company name, tagline, contact line, inspection interval | `js/config.js` |
 | Logo | `assets/logo-full.png` (light backgrounds, report, certificate), `assets/logo-white.png` (white-text version for dark screens), `assets/favicon.png` and `icons/*.png` (app icons, made from the logo) |
 | Colours | the `:root` block at the top of `css/app.css` (Veristic orange `#F78322` + purple `#4A3494`) |
-| Rig series (B, C, D, DMAX, H…) | `seriesRules` in `js/config.js`, matched against the mast serial number |
+| Rig series and default sections | `Series` / `Modifier` columns in the Rigs tab; defaults in `tools/preset_table.json` → `python3 tools/build_presets.py build/ js/presets.js` |
+| AppSheet link | `apps-script/` (see `apps-script/SETUP.md`), then **Settings** in the app |
 | Rigs, checklist, damage types, history, records | `data/u/*.enc`. Rebuild from the workbook (below) |
 | Logins | `tools/users.json` (never uploaded), then rebuild |
 
@@ -129,7 +130,7 @@ damage list, and the inspection records table.
 - The browser can clear site data if the device runs low on storage. The app asks the browser to
   keep it, but export or back up completed inspections.
 - The rig list, history and records are a snapshot of the workbook at build time.
-- Reprinted workbook reports have no photos: the workbook stores photo file names, not images.
+- Reprinted workbook reports load their photos from AppSheet's Drive folder once the Apps Script is connected and `APPSHEET_FOLDER_ID` is set; until then they show a placeholder.
 - U is treated as *unable to inspect* and M as *monitor*.
 
 ## Files
@@ -144,6 +145,10 @@ js/io.js               photos, Excel export, backup/import
 js/db.js               on-device storage (IndexedDB)
 js/config.js           branding and settings
 js/crypto.js           sign-in: finds and unlocks the login's data file
+js/presets.js          rig series + default sections/items (generated)
+js/markup.js           location-photo mark-up editor
+js/appsheet.js         send to AppSheet + load past AppSheet photos
+apps-script/           Code.gs (Google Apps Script bridge), SETUP.md
 sw.js                  offline cache
 data/u/*.enc           one encrypted data file per login
 tools/                 build_data.py (workbook → JSON), encrypt_data.py (JSON → data/u/), users.example.json
@@ -153,7 +158,6 @@ fonts/                 IBM Plex (SIL Open Font License)
 
 ## Getting new field inspections into the customer portal
 
-Inspections done in the app live on the inspector's device. To publish one to the customer:
-**Review → Excel (workbook format)**, paste the rows into the master workbook, rebuild the data
-files and upload `data/u/`. Publishing straight from the app would need a backend; this is the
-obvious next step after the proof of concept.
+Inspections done in the app live on the inspector's device. **Review → Send to AppSheet** writes
+them (rows + photos) into the Google Sheet through the Apps Script — currently locked to the TEST copy.
+To publish to the portal, download the sheet as .xlsx, rebuild the data files and upload `data/u/`.

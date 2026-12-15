@@ -1,0 +1,149 @@
+// Link to the AppSheet Google Sheet through a small Google Apps Script web app (apps-script/Code.gs).
+// - Admin: send a finished inspection (rows + photos) to the sheet. Locked to the TEST sheet until Live is enabled.
+// - Everyone: load photos from past AppSheet inspections (Findings_Images/…), cached on the device for offline use.
+import { db, kvGet, kvSet } from './db.js';
+import { RATING_INFO, uid } from './model.js';
+
+let fromBundle = null;               // connection details shipped inside the encrypted login file, if any
+export function setBundleConfig(c) { fromBundle = c || null; }
+
+export async function getConfig() {
+  const local = await kvGet('appsheet', null);
+  return { url: '', key: '', mode: 'TEST', photoToken: '', inspectorEmail: '', ...(fromBundle || {}), ...(local || {}) };
+}
+export async function saveConfig(c) { await kvSet('appsheet', c); }
+export async function isConnected() { const c = await getConfig(); return !!(c.url && (c.key || c.photoToken)); }
+
+async function call(action, body = {}, { photoOnly = false } = {}) {
+  const c = await getConfig();
+  if (!c.url) throw new Error('AppSheet link not set up yet (Settings → AppSheet).');
+  const auth = photoOnly && !c.key ? { token: c.photoToken } : { key: c.key };
+  // text/plain keeps this a "simple" request, so Apps Script works without a CORS preflight.
+  const r = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, ...auth, ...body }), redirect: 'follow' });
+  if (!r.ok) throw new Error(`AppSheet script answered ${r.status}`);
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'AppSheet script error');
+  return j;
+}
+
+export const ping = () => call('ping');
+
+// ---------- rows in the AppSheet column layout ----------
+const hhmmss = (t) => { const d = new Date(t || Date.now()); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(''); };
+const rating = (v) => (v ? (RATING_INFO[v].excel || v) : '');
+
+/**
+ * Everything AppSheet needs for one inspection: one row per table (objects keyed by the sheet's header names)
+ * and the list of photos with the paths AppSheet expects (e.g. "Findings_Images/<id>.Damage Picture.<hhmmss>.jpg").
+ * The same row IDs are reused on every send, so sending again replaces the rows instead of duplicating them.
+ */
+export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
+  ins.appsheet ||= {};
+  ins.appsheet.mastRowId ||= uid();
+  ins.appsheet.subRowId ||= uid();
+  ins.appsheet.stamp ||= hhmmss();      // fixed per inspection, so re-sent photos overwrite the same files
+  const stamp = ins.appsheet.stamp;
+  const safe = (h) => String(h).replace(/\//g, '-');
+  const photos = [];
+  const c = ins.conditions;
+  const inspections = {
+    ID: ins.id, 'Rig ID No': ins.rigId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name,
+    'Inspection Type': ins.type, Inspector: inspectorEmail || ins.inspector, 'Inspection Date': ins.date,
+    'GPS Location': ins.gps ? `${ins.gps.lat.toFixed(6)}, ${ins.gps.lng.toFixed(6)}` : '',
+    'Mast Drawings Used in Inspection': c.mastDrawings, 'Mast Position': c.mastPosition, 'Mast Nameplate': c.mastNameplate,
+    'Component Numbers Present': c.mastCompNums, 'Substructure Position': c.subPosition,
+    'Substructure Drawing Available': c.subDrawingAvail, 'Substructure Assembly Drawings Used in Inspection': c.subDrawings,
+    'Substructure Nameplate on Structure': c.subNameplate, 'Substructure Component Numbers Present': c.subCompNums,
+    Status: ins.status === 'complete' ? 'Complete' : 'In Progress',
+  };
+  const part = (p, rowId, sheet) => {
+    const row = { ID: rowId, 'Rig ID No': ins.rigId, 'Inspection ID': ins.id, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name };
+    for (const sec of checklist[p]) for (const g of sec.groups) for (const it of g.items) {
+      const k = `${p}:${it.key}`;
+      if (it.kind === 'rate') row[it.key] = rating(ins.ratings[k]);
+      else if (it.kind === 'text') row[it.key] = ins.text[k] || '';
+      else if (it.kind === 'photo') {
+        it.keys.forEach((h) => { row[h] = ''; });
+        (ins.photos[k] || []).slice(0, it.keys.length).forEach((pid, i) => {
+          const path = `${sheet}_Images/${rowId}.${safe(it.keys[i])}.${stamp}.jpg`;
+          row[it.keys[i]] = path; photos.push({ id: pid, path });
+        });
+      }
+    }
+    return row;
+  };
+  const mast = part('mast', ins.appsheet.mastRowId, 'Mast Inspection');
+  const sub = part('sub', ins.appsheet.subRowId, 'Substructure Inspection');
+  const findings = ins.findings.map((f) => {
+    const t = stamp;
+    const ph = (id, col) => { if (!id) return ''; const path = `Findings_Images/${f.id}.${col}.${t}.jpg`; photos.push({ id, path }); return path; };
+    return {
+      ID: f.id, 'Inspection ID': ins.id, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name, 'Inspection Date': ins.date,
+      'Damage Type': f.part || '', 'Damage Description': f.damage || '',
+      'Damage Location': ph(f.locationPhoto, 'Damage Location'),
+      'Damage Picture': ph((f.damagePhotos || [])[0], 'Damage Picture'),
+      'Repair Picture': ph((f.repairPhotos || [])[0], 'Repair Picture'),
+      Notes: [f.area && f.area !== 'Other' ? f.area : '', f.location, f.notes].filter(Boolean).join(' — '),
+      Status: f.status === 'Repaired' ? 'Repaired' : 'Damaged',
+    };
+  });
+  const r = ins.rig;
+  const rig = {
+    ID: ins.rigId, 'Drilling Contractor': r.contractor, 'Rig Name': r.name, 'Mast Serial Number': r.mastSerial || '',
+    'Substructure Serial Number': r.subSerial || '', 'Hook Load [kip]': r.hookLoad ?? '', 'Rotary Load [kip]': r.rotaryLoad ?? '',
+    'Setback Load [kip]': r.setbackLoad ?? '', 'Mast Manufacturer': r.mastMfr || '', 'Mast Type': r.mastType || '',
+    'Substructure Type': r.subType || '', Series: r.series || '', Modifier: r.modifier || '',
+  };
+  return { tables: { Inspections: inspections, 'Mast Inspection': mast, 'Substructure Inspection': sub, Findings: findings, Rigs: rig }, photos };
+}
+
+const blobToB64 = (b) => new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1]); f.readAsDataURL(b); });
+
+/** Send one inspection. Photos first (one call each, so no request gets too big), then the rows. */
+export async function sendInspection(ins, checklist, onProgress = () => {}) {
+  const c = await getConfig();
+  if (c.mode !== 'TEST') throw new Error('Live sending is locked. Use the TEST sheet.');
+  const { tables, photos } = buildRows(ins, checklist, { inspectorEmail: c.inspectorEmail });
+  let i = 0;
+  for (const p of photos) {
+    onProgress(`Uploading photo ${++i} of ${photos.length}…`);
+    const rec = await db.get('photos', p.id);
+    if (!rec) continue;
+    await call('putPhoto', { path: p.path, data: await blobToB64(rec.blob) });
+  }
+  onProgress('Writing rows…');
+  const res = await call('push', { tables });
+  ins.appsheet.sentAt = Date.now(); ins.appsheet.sheet = res.sheet; ins.appsheet.mode = c.mode;
+  return { ...res, photos: photos.length };
+}
+
+// ---------- photos from past AppSheet inspections ----------
+const inflight = new Map();
+/** Returns a cached Blob for an AppSheet photo path, fetching it once through the script. null if unavailable. */
+export async function remotePhoto(path) {
+  const id = `r:${path}`;
+  const hit = await db.get('photos', id);
+  if (hit) return hit.blob;
+  if (!navigator.onLine || !(await isConnected())) return null;
+  if (inflight.has(path)) return inflight.get(path);
+  const p = (async () => {
+    try {
+      const j = await call('getPhoto', { path }, { photoOnly: true });
+      const bin = Uint8Array.from(atob(j.data), (ch) => ch.charCodeAt(0));
+      const blob = new Blob([bin], { type: j.mime || 'image/jpeg' });
+      await db.put('photos', { id, inspectionId: 'appsheet-cache', blob, created: Date.now(), name: path.split('/').pop() });
+      return blob;
+    } catch (e) { return null; } finally { inflight.delete(path); }
+  })();
+  inflight.set(path, p);
+  return p;
+}
+
+export async function cacheStats() {
+  const list = await db.photosFor('appsheet-cache');
+  return { count: list.length, bytes: list.reduce((n, p) => n + (p.blob?.size || 0), 0) };
+}
+export async function clearCache() {
+  const list = await db.photosFor('appsheet-cache');
+  for (const p of list) await db.del('photos', p.id);
+}

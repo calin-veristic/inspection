@@ -7,6 +7,10 @@ users.json lists the logins (keep it OUT of git — see users.example.json):
    {"username": "cactus", "password": "...", "role": "customer", "contractor": "Cactus Drilling",
     "displayName": "Cactus Drilling"}]
 
+Optional per login: "appsheet": {"url": "<Apps Script /exec URL>", "key": "<API_KEY>"} for admins, or
+{"url": "...", "photoToken": "<token from addCustomerToken()>"} for customers. It is stored only inside that
+login's encrypted file. Admins can also enter it on the device under Settings.
+
 - admin     → full field app, every rig and record.
 - customer  → read-only portal with ONLY that contractor's rigs and inspections (complete + in progress).
 
@@ -54,6 +58,8 @@ def main(src, users_path, out_dir):
         if u['role'] == 'customer' and u['contractor'] not in contractors:
             sys.exit(f"Unknown contractor for {u['username']}: {u['contractor']!r}. Known: {sorted(contractors)}")
         p = payload_for(u, full)
+        if u.get('appsheet'):
+            p['appsheet'] = u['appsheet']   # AppSheet bridge details (script URL + key or photo token), kept inside the encrypted file
         path = os.path.join(out_dir, f"{file_id(u['username'])}.enc")
         json.dump(encrypt(p, u['username'], u['password']), open(path, 'w'))
         print(f"{u['username']:<12} {u['role']:<9} {len(p['rigs']):>3} rigs {len(p['past']):>3} records  → {path}")
