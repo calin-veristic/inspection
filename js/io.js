@@ -12,8 +12,8 @@ export async function savePhoto(file, inspectionId) {
 }
 
 /** Store an already-prepared image (e.g. a marked-up location photo). */
-export async function saveBlob(blob, inspectionId, name = 'photo.jpg') {
-  const p = { id: uid(), inspectionId, blob, created: Date.now(), name };
+export async function saveBlob(blob, inspectionId, name = 'photo.jpg', id = null) {
+  const p = { id: id || uid(), inspectionId, blob, created: Date.now(), name };
   await db.put('photos', p);
   return p.id;
 }
@@ -45,7 +45,7 @@ export async function photoURL(id) {
   else {
     const p = await db.get('photos', id);
     if (p) blob = p.blob;
-    else { blob = await remotePhoto(`RigCheck_Images/${id}.jpg`, id); if (!blob) return PLACEHOLDER; }   // photo of a shared inspection
+    else { blob = await remotePhoto(id, id); if (!blob) return PLACEHOLDER; }   // photo taken on another phone
   }
   const u = URL.createObjectURL(blob);
   urlCache.set(id, u);

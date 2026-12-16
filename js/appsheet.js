@@ -1,6 +1,8 @@
-// Link to the AppSheet Google Sheet through a small Google Apps Script web app (apps-script/Code.gs).
-// - Admin: send a finished inspection (rows + photos) to the sheet. Locked to the TEST sheet until Live is enabled.
-// - Everyone: load photos from past AppSheet inspections (Findings_Images/…), cached on the device for offline use.
+// Connection to the RigCheck server (the Google Apps Script in apps-script/Code.gs, one per environment).
+// - call(): every request to the server.
+// - buildRows(): an inspection in AppSheet's column layout (the server writes it to the sheet when checked).
+// - sheetData(): the AppSheet tables, for Records.
+// - remotePhoto(): photos from AppSheet or other phones, cached on this phone for offline use.
 import { db, kvGet, kvSet } from './db.js';
 import { RATING_INFO, uid } from './model.js';
 
@@ -23,15 +25,24 @@ export async function getConfig() {
 export async function saveRaw(r) { await kvSet('appsheet', r); }
 export async function isConnected() { const c = await getConfig(); return !!(c.url && (c.key || c.photoToken)); }
 
-async function call(action, body = {}, { photoOnly = false } = {}) {
+export async function call(action, body = {}, { photoOnly = false, timeout = 45000, keepalive = false } = {}) {
   const c = await getConfig();
-  if (!c.url) throw new Error('AppSheet link not set up yet (Settings → AppSheet).');
+  if (!c.url) throw new Error('Server link not set up yet (Settings → Connection).');
   const auth = photoOnly && !c.key ? { token: c.photoToken } : { key: c.key };
-  // text/plain keeps this a "simple" request, so Apps Script works without a CORS preflight.
-  const r = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, ...auth, ...body }), redirect: 'follow' });
-  if (!r.ok) throw new Error(`AppSheet script answered ${r.status}`);
-  const j = await r.json();
-  if (!j.ok) throw new Error(j.error || 'AppSheet script error');
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), timeout);
+  let r;
+  try {
+    // text/plain keeps this a "simple" request, so Apps Script works without a CORS preflight.
+    r = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action, ...auth, ...body }), redirect: 'follow', signal: ctl.signal, keepalive });
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? `the server took too long (${action})` : `can't reach the server (${navigator.onLine ? 'check the URL in Settings' : 'offline'})`);
+  } finally { clearTimeout(t); }
+  if (!r.ok) throw new Error(`server answered ${r.status}`);
+  let j; try { j = await r.json(); } catch (e) { throw new Error('the server did not answer with data — is the URL the /exec link of the deployment?'); }
+  if (!j.ok) {
+    if (/^Unknown action/.test(j.error || '')) throw new Error('the server script is an older version — paste the new Code.gs, run setup, and deploy a new version (SETUP.md, part A)');
+    throw new Error(j.error || 'server error');
+  }
   return j;
 }
 
@@ -128,70 +139,8 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
   return { tables: { Inspections: inspections, 'Mast Inspection': mast, 'Substructure Inspection': sub, Findings: findings, Rigs: rig }, photos };
 }
 
-const blobToB64 = (b) => new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1]); f.readAsDataURL(b); });
-
-/** Send one inspection. Photos first (one call each, so no request gets too big), then the rows. */
-export async function sendInspection(ins, checklist, onProgress = () => {}) {
-  const c = await getConfig();
-  const p = await ping();
-  if (p.mode !== c.mode) throw new Error(`The script answered as ${p.mode}, but the app is set to ${c.mode}. Check the URL in Settings.`);
-  buildRows(ins, checklist);
-  const chk = `idsChecked_${c.mode}`;
-  if (!ins.appsheet[chk]) {
-    // Make sure none of our IDs is already used by an AppSheet row before the first send.
-    onProgress('Checking IDs…');
-    for (let round = 0; round < 5; round++) {
-      const ids = [ins.appsheet.insId || ins.id, ins.appsheet.mastRowId, ins.appsheet.subRowId, ...ins.findings.map((f) => f.asId || f.id)];
-      const { taken } = await call('idsExist', { ids });
-      if (!Object.keys(taken).length) break;
-      if (taken[ins.appsheet.insId || ins.id]) ins.appsheet.insId = uid();
-      if (taken[ins.appsheet.mastRowId]) ins.appsheet.mastRowId = uid();
-      if (taken[ins.appsheet.subRowId]) ins.appsheet.subRowId = uid();
-      ins.findings.forEach((f) => { if (taken[f.asId || f.id]) f.asId = uid(); });
-    }
-    ins.appsheet[chk] = true;
-  }
-  const { tables, photos } = buildRows(ins, checklist, { inspectorEmail: c.inspectorEmail });
-  let i = 0;
-  for (const p of photos) {
-    onProgress(`Uploading photo ${++i} of ${photos.length}…`);
-    const rec = await db.get('photos', p.id);
-    if (!rec) continue;
-    await call('putPhoto', { path: p.path, data: await blobToB64(rec.blob) });
-  }
-  onProgress('Writing rows…');
-  const res = await call('push', { tables });
-  ins.appsheet.sentAt = Date.now(); ins.appsheet.sheet = res.sheet; ins.appsheet.mode = c.mode;
-  ins.appsheet.sent = { ...(ins.appsheet.sent || {}), [c.mode]: { at: Date.now(), sheet: res.sheet } };
-  return { ...res, photos: photos.length };
-}
-
-// ---------- shared inspections (engineer check) ----------
-export async function canShare() { const c = await getConfig(); return !!(c.url && c.key); }
-
-/** Upload an inspection (JSON + any photos not uploaded yet) so another engineer can open it. */
-export async function shareInspection(ins, onProgress = () => {}) {
-  const ids = new Set();
-  Object.values(ins.photos || {}).flat().forEach((x) => ids.add(x));
-  (ins.findings || []).forEach((f) => { [f.locationPhoto, f.locationOriginal, ...(f.damagePhotos || []), ...(f.repairPhotos || [])].forEach((x) => x && ids.add(x)); });
-  ins.shared ||= { photos: [] };
-  const todo = [...ids].filter((x) => x && !String(x).startsWith('remote:') && !ins.shared.photos.includes(x));
-  let i = 0;
-  for (const pid of todo) {
-    const rec = await db.get('photos', pid); if (!rec) continue;
-    onProgress(`Uploading photo ${++i} of ${todo.length}…`);
-    await call('putPhoto', { path: `RigCheck_Images/${pid}.jpg`, data: await blobToB64(rec.blob) });
-    ins.shared.photos.push(pid);
-  }
-  onProgress('Uploading inspection…');
-  const meta = { rig: ins.rig.name, contractor: ins.rig.contractor, date: ins.date, type: ins.type, inspector: ins.inspector,
-    status: ins.review ? 'checked' : ins.status === 'complete' ? 'ready' : 'draft', reviewer: ins.review?.name || '' };
-  ins.shared.at = Date.now();
-  await call('putIns', { id: ins.id, meta, json: JSON.stringify(ins) });
-  return meta;
-}
-export async function listShared() { return (await call('listIns')).list; }
-export async function fetchShared(id) { return JSON.parse((await call('getIns', { id })).json); }
+/** The AppSheet tables (Rigs, Inspections, Mast/Substructure Inspection, Findings). `stamp` skips the download when unchanged. */
+export const sheetData = (stamp) => call('sheetData', { stamp }, { photoOnly: true, timeout: 90000 });
 
 /** Coordinates (and county) from a Google Maps link, through the script. */
 export const placeFromLink = (url) => call('place', { url });
@@ -208,7 +157,7 @@ export async function remotePhoto(path, cacheId) {
   if (inflight.has(path)) return inflight.get(path);
   const p = (async () => {
     try {
-      const j = await call('getPhoto', { path }, { photoOnly: true });
+      const j = await call('getPhoto', cacheId && !path.includes('/') ? { id: path } : { path }, { photoOnly: true });
       const bin = Uint8Array.from(atob(j.data), (ch) => ch.charCodeAt(0));
       const blob = new Blob([bin], { type: j.mime || 'image/jpeg' });
       await db.put('photos', { id, inspectionId: cacheId ? 'shared-cache' : 'appsheet-cache', blob, created: Date.now(), name: path.split('/').pop() });

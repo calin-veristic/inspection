@@ -1,92 +1,89 @@
-# Setting up the RigCheck ⇄ AppSheet bridge (TEST sheet)
+# RigCheck server setup (v12)
 
-The bridge is a small Google Apps Script attached to the **TEST** copy of the AppSheet sheet
-("API RP 4G 02 - TEST"). It never writes to the live sheet: in TEST mode it refuses any sheet whose
-name doesn't contain "TEST", and always refuses the live sheet's ID.
+The RigCheck server is a Google Apps Script attached to an AppSheet Google Sheet. There is one server per environment:
 
-## 1. Add the script (once, ~5 minutes)
+- **TEST** server: on the TEST copy, "API RP 4G 02 - TEST".
+- **LIVE** server: on the live sheet, "API RP 4G 02".
 
-1. Open **API RP 4G 02 - TEST** in Google Sheets.
-2. **Extensions → Apps Script**. Delete what's in `Code.gs` and paste in the whole of `apps-script/Code.gs`.
-3. Click the gear (**Project Settings**) → tick **Show "appsscript.json" manifest file**. Open
-   `appsscript.json` and replace it with `apps-script/appsscript.json`.
-4. Save (Ctrl/Cmd + S).
-5. In the function list at the top choose **setup** → **Run**. Google asks for permission the first
-   time: **Review permissions → your Veristic account → Allow**.
-   - setup() creates the folder **RigCheck TEST photos** next to the TEST sheet, and an access key.
-   - Open **Execution log**: copy the line `API_KEY (paste into RigCheck → Settings): …`.
+Both use the same `Code.gs`. Every phone syncs through the server of the environment it is set to.
 
-## 2. Deploy it as a web app
+## What the server does
 
-1. **Deploy → New deployment → Select type: Web app**.
-2. Description `RigCheck TEST`, **Execute as: Me**, **Who has access: Anyone**. (Anyone can reach the
-   URL, but nothing works without the access key.)
-3. **Deploy** → copy the **Web app URL** (ends in `/exec`).
+- **Keeps every inspection.**
+  - Each inspection is one JSON file in the data folder.
+  - An index spreadsheet, **"RigCheck index (TEST)"** or **"(LIVE)"** in the data folder, has one row per inspection. Each row shows status, version, who is editing it, and its AppSheet status.
+  - The index also has a **Log** tab that records every save, takeover, AppSheet write and email.
+  - Open the index any time to see exactly what the server has.
+- **Versions.** Every save bumps the version. A phone that is out of date can't overwrite newer work. It merges instead: nothing is dropped, and the worst rating wins.
+- **Editing lock.** One person edits at a time and everyone else sees the inspection read-only.
+  - Anyone can **Take over**, after a warning.
+  - A lock lapses 20 minutes after the editor's phone last checked in, so a phone that died or was closed doesn't block anyone.
+- **Writes AppSheet automatically when an inspection is checked.** It writes the rows and copies the photos into the AppSheet image folders.
+  - **TEST:** photos go into the test photo folder.
+  - **LIVE:** photos go into Charles's real `Findings_Images` / `Mast Inspection_Images` / `Substructure Inspection_Images` folders.
+  - A timer retries failed writes every 10 minutes.
+- **Emails the report PDF** to the inspector and reviewer when an inspection is checked, if that's switched on in Settings. Emails come from the Google account that set up the script.
+- **Feeds Records.** Every phone's Records list is read from the AppSheet sheet itself.
 
-## 3. Connect the app
+## A. Update the TEST server (do this first)
 
-In RigCheck (admin login): **⚙ Settings → AppSheet link**: paste the URL and the key, add your
-AppSheet email (used for the Inspector column), **Save & test connection**. It should say
-*Connected to API RP 4G 02 - TEST (TEST)*.
+You already have a script on the TEST sheet from earlier versions.
 
-Then on any inspection: **Review → Send to AppSheet (TEST)**. Check the TEST sheet: new rows in
-Inspections, Mast Inspection, Substructure Inspection and Findings. Photos land in the sub-folders of
-*RigCheck TEST photos* (`Findings_Images`, `Mast Inspection_Images`, …), the same layout AppSheet uses.
-Shared inspections for the engineer check live in `RigCheck_Inspections` and `RigCheck_Images` there too.
-Sending the same inspection again replaces its rows (matched by ID); deleted findings are removed.
+1. Open **API RP 4G 02 - TEST**, then **Extensions → Apps Script**.
+2. Replace `Code.gs` with the new `apps-script/Code.gs`.
+3. Open ⚙ **Project Settings** and tick *Show "appsscript.json"*. Replace `appsscript.json` with the new `apps-script/appsscript.json`. It adds three permissions:
+   - full spreadsheets access, for the index;
+   - sending email;
+   - a timer.
+4. Save. In the function list choose **setup**, then **Run**. Google asks for the new permissions: **Review permissions → your account → Allow**.
 
-## Updating the script (after a RigCheck update)
+   The log shows the key (unchanged), the data folder and the **index link**. It also says how many inspections shared by v11 it moved into the index.
+5. **Deploy → Manage deployments → ✏️ (edit) → Version: New version → Deploy.**
 
-When a new `Code.gs` comes with an update: paste it over the old one, save, then
-**Deploy → Manage deployments → ✏️ (edit) → Version: New version → Deploy**. The URL stays the same.
-v9 adds two permissions (reading map links and looking up the county), so Google asks you to
-**Allow** once more — run any function (e.g. `setup`) from the editor to trigger that.
+   The URL and key stay the same, so phones don't need new settings.
 
-## 4. Past AppSheet photos (when the folder is shared)
+## B. Set up the phones
 
-AppSheet keeps photos in Charles's Drive under `appsheet/data/APIRP4GAttempt2-5640917/…`
-(the folder that holds `Findings_Images`, `Mast Inspection_Images`, …). Once that folder is shared
-with the account that deployed the script:
+1. On a phone that already works (yours), go to **Settings → Connection → Show setup QR**. You can add a PIN if you like.
+2. On every other phone, sign in, then go to **Settings → Scan setup QR**. You can also scan the code with the phone's own camera, but scanning inside the installed app is better.
 
-1. Open the folder in Drive and copy its ID from the address bar (`…/folders/<ID>`).
-2. In the Apps Script editor run `setAppSheetFolder("<ID>")` (edit the line at the bottom, or run it
-   from a scratch function).
+   Both servers, TEST and LIVE, are set up in one go, and the phone switches to the same environment as the QR.
+3. Each person fills in their **profile**: name, email, signature and stamp. To move a profile to another phone, use **Export profile** there and **Import profile** on the new phone.
 
-The script only **reads** that folder. Reports of past inspections then show their real photos, and
-each device keeps a copy for offline use (Settings shows the cache).
+## C. Going live
 
-**Customer portal photos (optional):** run `addCustomerToken("Cactus Drilling")`, then add to that
-login in `tools/users.json`: `"appsheet": {"url": "<…/exec>", "photoToken": "<token>"}` and rebuild
-the data files. That token can only load photos referenced by that customer's own rows.
+Do this once TEST looks right. The TEST server keeps working, so you can switch back at any time.
 
-## Going live
+1. **Back up.** Open **API RP 4G 02**, go to **File → Version history → Name current version** and call it "Before RigCheck".
+2. **Add the script.** On the live sheet go to **Extensions → Apps Script**, then paste `Code.gs` and `appsscript.json` as above.
+3. Run **`setupLive`**, not `setup`, and allow the permissions. The log shows:
+   - **MODE: LIVE**, locked to this sheet;
+   - the three AppSheet photo folders;
+   - the new **API_KEY**;
+   - the index link.
+4. (Optional) Run **`addSeriesColumns`**, then in the AppSheet editor go to **Data → Rigs → Regenerate schema**. Make sure Series and Modifier are not Required.
+5. **Deploy → New deployment → Web app.** Set *Execute as: Me* and *Who has access: Anyone*, then copy the `/exec` URL.
+6. In RigCheck go to **Settings → Connection → Server links**. Paste the URL and key into **LIVE**, tap **Save**, then switch **Working in** to **LIVE**.
+7. Show the setup QR again and have everyone rescan it, so their phones get the LIVE link too.
 
-Do this once testing on the TEST sheet looks right. The live script is a second copy of the same `Code.gs`,
-attached to the live sheet. The TEST script keeps working, so you can switch back at any time.
+**TEST and LIVE are kept apart on each phone.** Switching environment shows a different set of inspections, so test inspections can never end up in the live sheet.
 
-1. **Back up first.** Open **API RP 4G 02** (the live sheet), go to **File → Version history → Name current version**
-   and call it "Before RigCheck".
-2. **Add the script.** On the live sheet go to **Extensions → Apps Script**. Paste `Code.gs` and `appsscript.json`
-   exactly as for TEST (show the manifest under ⚙ Project Settings).
-3. **Run `setupLive`.** This is not `setup`. Allow the permissions when Google asks. The log shows:
-   - MODE: LIVE, locked to this sheet;
-   - the three AppSheet photo folders it will write to (`Findings_Images`, `Mast Inspection_Images`,
-     `Substructure Inspection_Images` in Charles's Drive);
-   - the **API_KEY**.
-4. **Series and Modifier columns** (optional, but needed for rig types in AppSheet):
-   - run `addSeriesColumns`, which adds them as the last two columns of Rigs;
-   - in the AppSheet editor go to **Data → Rigs → Regenerate schema**, and make sure the two new columns are **not Required**.
-5. **Deploy.** Go to **Deploy → New deployment → Web app**, set **Execute as: Me** and **Who has access: Anyone**, then copy the `/exec` URL.
-6. **Set up the app.** In RigCheck go to **Settings → AppSheet link** and paste the URL and key into the **LIVE**
-   boxes. Choose **LIVE** under "Send to", then tap **Save & test LIVE**. It should say *Connected … LIVE mode*.
-7. **First live send:** pick one finished inspection and send it. Then open it in the AppSheet app: rows, findings and
-   photos should all show up.
+## Customer portal (optional)
 
-How it behaves in LIVE:
-- **Photos** go straight into AppSheet's own folders, named the way AppSheet names them.
-- **Shared inspections** (engineer check) live in a new "RigCheck (live)" folder next to the sheet.
-- **Safety locks:**
-  - the live script only runs against the sheet it was set up on;
-  - the TEST script refuses the live sheet;
-  - the app asks for confirmation before every live send.
-- **Re-sending** an inspection replaces its own rows. It never touches rows AppSheet created.
+The Cactus login can read Records live, limited to its own inspections and photos:
+
+1. In the script editor run `addCustomerToken("Cactus Drilling")` on the LIVE script and copy the token from the log.
+2. Send me the LIVE URL and that token. I'll add them to the Cactus login so its portal reads the live sheet. Until then, the portal uses the records built into the app.
+
+## Troubleshooting
+
+- **On a phone:** go to **Settings → Sync & debug**. It shows:
+  - the last sync and any error;
+  - what's waiting to send;
+  - each inspection's version on the phone vs the server, who's editing it, and its AppSheet status;
+  - a log.
+
+  **Copy debug log** puts all of it on the clipboard so you can paste it to me. **Server log** shows the server's side.
+- **On the server:** open the index spreadsheet. Its Log tab records every save, takeover, AppSheet write and email.
+- **"ID clash"** means one of an inspection's AppSheet row IDs is already used. The app picks new IDs and saves again automatically.
+- **After updating the script, always deploy a new version** (step A5). Otherwise the old code keeps running.

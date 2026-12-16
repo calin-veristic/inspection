@@ -1,5 +1,39 @@
 # Changelog
 
+## v12.0.0 — 2026-12-15
+
+**New sync system (rebuilt)**
+- One server per environment (TEST / LIVE) is the single source of truth.
+  - Every inspection is stored there with a version number.
+  - Phones upload changes as they happen and download only what changed.
+  - Works offline: changes queue on the phone and go out with the next signal.
+- Out-of-date saves can't overwrite newer work. They're merged instead: nothing dropped, worst rating wins.
+- In-progress inspections are visible to the whole team. One person edits at a time and others see it read-only.
+  - **Take over** is available, behind a warning.
+  - The lock is released when you leave the inspection or close the app, and lapses after 20 minutes if a phone dies.
+- **Check & sign writes to AppSheet automatically**, from the server, no matter which phone signed. Failed writes retry every 10 minutes.
+- The "Send to AppSheet" button is gone. Home lists anything that isn't in AppSheet yet.
+- **Records are read live from the AppSheet sheet**, cached for offline use. New inspections show up for everyone.
+- Tapping a record opens the inspection (with Documentation), not just the documents.
+- TEST and LIVE keep separate data on each phone.
+
+**Settings**
+- App version, **Check for update**. Updates install automatically: anything waiting is sent first, then the app reloads.
+- **Setup QR code**: one person shows it, others scan it in the app. It sets up both servers, with an optional PIN.
+- **Export / import profile** (password optional), to move to another phone.
+- **Email the report when checked**: a PDF of the report and certificate goes to the inspector's and reviewer's emails.
+- **Sync & debug** screen: status, waiting changes, per-inspection versions, locks and AppSheet status, a log, **Copy debug log**, **Server log**, **Full resync**.
+- The sync indicator in the top bar shows Synced / Syncing / Offline · n to send / Sync problem, plus the environment.
+
+**Photos**
+- In-app camera shows the report's 4:3 frame live. What's inside the frame is what goes in the report.
+- Photos from the gallery or the phone camera get a framing step (drag and pinch), or you can keep the whole photo.
+- The report never crops photos any more. The uncropped original stays on the phone.
+
+**Sign-off**
+- Signer email field (used for the report email).
+- The signer name now starts from your own profile.
+
 ## v11 — 2026-12-15
 
 **Going live**

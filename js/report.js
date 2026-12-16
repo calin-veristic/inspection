@@ -5,7 +5,7 @@ import { sealSVG } from './seal.js';
 
 const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : '—');
 
-export async function renderReport(app, S, { esc, photoURL, back, certOnly = false }) {
+export async function renderReport(app, S, { esc, photoURL, back, certOnly = false, openHref = '', forPdf = false }) {
   const ins = S.ins; const r = ins.rig; const st = stats(ins, S.checklist); const res = result(ins, st);
   const iss = issues(ins, S.checklist);
   const actions = iss.filter((i) => i.rating !== 'U' );
@@ -42,10 +42,10 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const foot = `<div class="rp-foot"><span>${esc(CONFIG.companyContact)}</span><span>This report is valid only in its entirety.</span></div>`;
 
   const safe = (x) => String(x || '').replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  document.title = [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, cert ? `COI ${certNo}` : ''].filter(Boolean).join(' - ');
+  if (!forPdf) document.title = [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, cert ? `COI ${certNo}` : ''].filter(Boolean).join(' - ');
   app.innerHTML = `
   <div class="rp-toolbar no-print">
-    <a class="btn ghost" href="${back}">← Back</a>
+    <a class="btn ghost" href="${openHref || back}">← ${openHref ? 'Inspection' : 'Back'}</a>
     <span class="grow"></span>
     ${cert ? '<label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>' : '<span class="rp-opt">Report only — no certificate</span>'}
     <button class="btn primary" onclick="window.print()"><span class="wide-only">Print / Save as PDF</span><span class="narrow-only">Print / PDF</span></button>
@@ -170,7 +170,7 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
     </section>
   </div>`;
 
-  fitReport();
+  if (!forPdf) fitReport();
   if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; fitReport(); });
   else document.getElementById('cert').remove();
   if (certOnly) {

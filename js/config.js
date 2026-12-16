@@ -1,6 +1,8 @@
 // Edit these to brand the app for your company.
 export const CONFIG = {
   appName: 'RigCheck',
+  version: '12.0.0',                    // also in version.json and sw.js — bump all three together
+  built: '2026-12-15',
   companyName: 'Veristic Manufacturing', // shown on the report, certificate and portal
   companyTagline: 'Rig Design & Engineering',
   companyContact: '1964 Portsmouth St, Houston, TX 77098 · (281) 879-4571 · www.veristic.com',

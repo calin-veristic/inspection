@@ -1,37 +1,44 @@
 /**
- * RigCheck ⇄ AppSheet bridge (Google Apps Script, bound to the TEST copy of the AppSheet sheet).
+ * RigCheck server (Google Apps Script, bound to an AppSheet sheet — the TEST copy or the live sheet).
  *
- * What it does
- *  - push:     write one inspection from RigCheck into the sheet (Inspections, Mast Inspection,
- *              Substructure Inspection, Findings; Rigs only if the rig is missing). Rows are matched by ID,
- *              so sending the same inspection again replaces its rows instead of adding duplicates.
- *  - putPhoto: save a photo under the sheet's photo folder, using AppSheet's path style
- *              ("Findings_Images/<id>.Damage Picture.<hhmmss>.jpg").
- *  - getPhoto: return a photo by its AppSheet path, from the test photo folder or (read-only) from the
- *              real AppSheet folder once APPSHEET_FOLDER_ID is set.
- *  - ping:     check the connection.
+ * One script per environment. It is the single place every phone syncs with:
+ *
+ *  Inspections   Each inspection is a JSON file in <data folder>/RigCheck_Inspections. A small index spreadsheet
+ *                ("RigCheck index (TEST|LIVE)", in the data folder) has one row per inspection: status, version,
+ *                who is editing it, and whether it is in AppSheet yet. Open it any time to see what the server has.
+ *  Versions      Every save bumps the inspection's version. A phone may only save on top of the latest version,
+ *                so an out-of-date phone can never overwrite newer work (it gets a "conflict" and merges).
+ *  Editing lock  One person edits at a time. Others see the inspection read-only; a takeover is possible on purpose.
+ *  Sync          Every change bumps a counter (seq). Phones ask "what changed since seq N?" and get just that.
+ *  Photos        <data folder>/RigCheck_Images/<photo id>.jpg, uploaded before the inspection that uses them.
+ *  AppSheet      When an inspection is checked, the server writes its rows to this sheet and copies its photos to
+ *                the AppSheet image folders (TEST: the test photo folder). Failed writes retry every 10 minutes.
+ *  Email         Optionally emails the report PDF to the inspector and reviewer when an inspection is checked.
+ *  Records       sheetData returns the AppSheet tables, so every phone's Records list is the sheet itself.
  *
  * Safety
- *  - MODE is TEST unless you change it. In TEST mode the script refuses to run unless the spreadsheet's
- *    name contains "TEST", and it always refuses the live sheet's ID.
- *  - Every request needs API_KEY (admins) — or, for getPhoto only, a customer token that limits photos to
- *    that customer's own inspections.
- *  - The real AppSheet photo folder is only ever read, never written.
+ *  - MODE is TEST unless setupLive() was run. TEST refuses the live sheet and any sheet without "TEST" in its name.
+ *  - LIVE only runs on the sheet it was set up on (ALLOWED_SHEET_ID).
+ *  - Every request needs API_KEY. Customer tokens may only read their own records and photos.
  *
- * Setup: see SETUP.md. Run setup() once from the editor, then Deploy → New deployment → Web app.
+ * Setup: see SETUP.md. After pasting a new version: run setup() (TEST) or setupLive() (LIVE) once, then
+ * Deploy → Manage deployments → Edit → Version: New version → Deploy. The URL and key stay the same.
  */
 
+const SERVER_VERSION = '12.0';
 const LIVE_SHEET_ID = '1RdRmMiPTGofSPJvb6s0P_3d5ym4bynmZ6f27M6Rc8n0'; // "API RP 4G 02" — never written in TEST mode
 const TABLES = ['Inspections', 'Mast Inspection', 'Substructure Inspection', 'Findings', 'Rigs'];
 const PHOTO_DIRS = ['Findings_Images', 'Mast Inspection_Images', 'Substructure Inspection_Images'];
 const PROPS = PropertiesService.getScriptProperties();
-// AppSheet's real photo folders (in Charles's Drive, shared with the script owner). Read in both modes;
-// written only in LIVE mode. Override with the APPSHEET_FOLDERS script property if they ever move.
-const APPSHEET_FOLDERS_DEFAULT = {
+const LEASE_MS = 20 * 60 * 1000;         // an editing lock lapses 20 min after the editor's phone last checked in (it checks in every few minutes while open)
+const APPSHEET_FOLDERS_DEFAULT = {        // AppSheet's real photo folders (Charles's Drive). Written only in LIVE mode.
   'Findings_Images': '1sTMewo61WcgiPozNhggJwOQkBG1Bewuv',
   'Mast Inspection_Images': '1B3Bj0x8AOJCZoqUBHfLvGxRL-36n6a8c',
   'Substructure Inspection_Images': '1XnLVg_5964O1EGOs8eLivL5Uv3-VNZ2h',
 };
+const INDEX_COLS = ['id', 'rig', 'contractor', 'rigId', 'type', 'date', 'inspector', 'reviewer', 'status', 'version',
+  'updated', 'updatedBy', 'device', 'lockUser', 'lockDevice', 'lockAt', 'seq', 'fileId',
+  'appsheetVersion', 'appsheetAt', 'appsheetError', 'appsheetId', 'emailKey', 'emailedAt', 'emailError', 'created'];
 
 function cfg_() {
   return {
@@ -46,30 +53,36 @@ function cfg_() {
 }
 
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
-
-function doGet() { return json_({ ok: true, app: 'RigCheck bridge', note: 'Use POST.' }); }
+function doGet() { return json_({ ok: true, app: 'RigCheck server', version: SERVER_VERSION, note: 'Use POST.' }); }
 
 function doPost(e) {
+  let b = {};
   try {
-    const b = JSON.parse(e.postData.contents);
+    b = JSON.parse(e.postData.contents);
     const c = cfg_();
     const ss = sheet_(c);
     const admin = c.key && b.key === c.key;
     const customer = !admin && b.token && c.tokens[b.token];
-    if (!admin && !(customer && b.action === 'getPhoto')) return json_({ ok: false, error: 'Not authorised' });
+    const CUSTOMER_OK = { getPhoto: 1, sheetData: 1, ping: 1 };
+    if (!admin && !(customer && CUSTOMER_OK[b.action])) return json_({ ok: false, error: 'Not authorised' });
     switch (b.action) {
-      case 'ping': return json_(ping_(ss, c));
-      case 'push': return json_(withLock_(() => push_(ss, b.tables)));
-      case 'putPhoto': return json_(putPhoto_(c, b.path, b.data));
-      case 'getPhoto': return json_(getPhoto_(ss, c, b.path, customer || null));
+      case 'ping': return json_(ping_(ss, c, !!customer));
+      case 'pull': return json_(pull_(c, Number(b.since) || 0, b.have || {}));
+      case 'push': return json_(push_(c, ss, b));
+      case 'lock': return json_(lock_(c, b));
+      case 'unlock': return json_(unlock_(c, b));
+      case 'putPhoto': return json_(b.id ? putPhotoById_(c, b.id, b.data) : putPhoto_(c, b.path, b.data));
+      case 'hasPhotos': return json_(hasPhotos_(c, b.ids || []));
+      case 'getPhoto': return json_(b.id && admin ? getPhotoById_(c, b.id) : getPhoto_(ss, c, b.path, customer || null));
+      case 'sheetData': return json_(sheetData_(ss, b.stamp, customer || null));
+      case 'retryAppSheet': return json_(retryAppSheet_(c, ss, b.id));
       case 'idsExist': return json_(idsExist_(ss, b.ids || []));
-      case 'putIns': return json_(withLock_(() => putIns_(c, b.id, b.meta, b.json)));
-      case 'listIns': return json_(listIns_(c));
-      case 'getIns': return json_(getIns_(c, b.id));
       case 'place': return json_(place_(b.url, b.lat, b.lng));
-      default: return json_({ ok: false, error: 'Unknown action' });
+      case 'log': return json_(readLog_(c, Number(b.n) || 60));
+      default: return json_({ ok: false, error: 'Unknown action: ' + b.action });
     }
   } catch (err) {
+    try { log_(cfg_(), 'error', b.id || '', b.device || '', b.user || '', b.action + ': ' + (err && err.message || err)); } catch (x) { /* ignore */ }
     return json_({ ok: false, error: String(err && err.message || err) });
   }
 }
@@ -91,15 +104,308 @@ function withLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
-function ping_(ss, c) {
+function ping_(ss, c, customer) {
+  const out = { ok: true, server: SERVER_VERSION, sheet: ss.getName(), mode: c.mode, time: Date.now() };
+  if (customer) return out;
   const name = (id) => { try { return id ? DriveApp.getFolderById(id).getName() : ''; } catch (e) { return '(no access: ' + id + ')'; } };
-  const af = Object.keys(c.folders).map((k) => k + ': ' + (name(c.folders[k]) || '?')).join(', ');
-  return { ok: true, sheet: ss.getName(), mode: c.mode, tabs: ss.getSheets().map((s) => s.getName()),
-    photoFolder: c.mode === 'LIVE' ? 'AppSheet folders (' + af + ')' : (name(c.photoFolder) || '(not set — run setup())') + ' (test)',
-    readFolder: af };
+  out.tabs = ss.getSheets().map((s) => s.getName());
+  out.photoFolder = c.mode === 'LIVE' ? 'AppSheet folders' : (name(c.photoFolder) || '(not set — run setup())') + ' (test)';
+  out.readFolder = Object.keys(c.folders).map((k) => k + ': ' + (name(c.folders[k]) || '?')).join(', ');
+  out.dataFolder = name(c.photoFolder);
+  const idxId = PROPS.getProperty('INDEX_SHEET_ID');
+  out.index = idxId ? 'https://docs.google.com/spreadsheets/d/' + idxId : '(not set — run setup())';
+  out.seq = Number(PROPS.getProperty('SEQ') || 0);
+  out.ready = !!idxId && !!c.photoFolder;
+  return out;
 }
 
-// ---------- rows ----------
+// ======================================================================================================
+// Data folder, index sheet, log
+// ======================================================================================================
+function dataRoot_(c) { if (!c.photoFolder) throw new Error('Data folder not set — run setup() in the script editor.'); return DriveApp.getFolderById(c.photoFolder); }
+
+function subFolder_(rootId, dir, create) {
+  const root = DriveApp.getFolderById(rootId);
+  const it = root.getFoldersByName(dir);
+  if (it.hasNext()) return it.next();
+  return create ? root.createFolder(dir) : null;
+}
+
+/** A named subfolder of the data folder, with its id remembered so later calls are quick. */
+function dataFolder_(c, name) {
+  const k = 'FOLDER_' + name;
+  const id = PROPS.getProperty(k);
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* moved or deleted: find again */ } }
+  dataRoot_(c);
+  const f = subFolder_(c.photoFolder, name, true);
+  PROPS.setProperty(k, f.getId());
+  return f;
+}
+
+function indexSheet_(c) {
+  const id = PROPS.getProperty('INDEX_SHEET_ID');
+  if (!id) throw new Error('Index not set up — run setup() in the script editor.');
+  return SpreadsheetApp.openById(id);
+}
+
+function ensureIndex_(c) {
+  let id = PROPS.getProperty('INDEX_SHEET_ID');
+  if (id) { try { SpreadsheetApp.openById(id); return id; } catch (e) { id = null; } }
+  const ss = SpreadsheetApp.create('RigCheck index (' + c.mode + ')');
+  DriveApp.getFileById(ss.getId()).moveTo(dataRoot_(c));
+  const sh = ss.getSheets()[0]; sh.setName('Index');
+  sh.getRange(1, 1, 1, INDEX_COLS.length).setValues([INDEX_COLS]).setFontWeight('bold'); sh.setFrozenRows(1);
+  const lg = ss.insertSheet('Log');
+  lg.getRange(1, 1, 1, 6).setValues([['time', 'event', 'inspection', 'device', 'user', 'detail']]).setFontWeight('bold'); lg.setFrozenRows(1);
+  PROPS.setProperty('INDEX_SHEET_ID', ss.getId());
+  return ss.getId();
+}
+
+function readIndex_(c) {
+  const sh = indexSheet_(c).getSheetByName('Index');
+  const vals = sh.getDataRange().getValues();
+  const hdr = vals[0].map(String);
+  const rows = []; const byId = {};
+  for (let i = 1; i < vals.length; i++) {
+    if (!vals[i][0]) continue;
+    const o = { _row: i + 1 };
+    hdr.forEach((h, j) => { o[h] = vals[i][j]; });
+    rows.push(o); byId[String(o.id)] = o;
+  }
+  return { sh, hdr, rows, byId };
+}
+
+function writeRow_(idx, o) {
+  const row = idx.hdr.map((h) => (o[h] === undefined || o[h] === null ? '' : o[h]));
+  if (o._row) idx.sh.getRange(o._row, 1, 1, row.length).setValues([row]);
+  else { idx.sh.appendRow(row); o._row = idx.sh.getLastRow(); idx.rows.push(o); idx.byId[String(o.id)] = o; }
+}
+
+function nextSeq_() { const n = Number(PROPS.getProperty('SEQ') || 0) + 1; PROPS.setProperty('SEQ', String(n)); return n; }
+
+function log_(c, event, id, device, user, detail) {
+  try {
+    const id_ = PROPS.getProperty('INDEX_SHEET_ID'); if (!id_) return;
+    const sh = SpreadsheetApp.openById(id_).getSheetByName('Log'); if (!sh) return;
+    sh.appendRow([new Date(), event, id || '', device || '', user || '', String(detail || '').slice(0, 500)]);
+    if (sh.getLastRow() > 3000) sh.deleteRows(2, 1000);
+  } catch (e) { /* logging must never break a request */ }
+}
+
+function readLog_(c, n) {
+  const sh = indexSheet_(c).getSheetByName('Log'); const last = sh.getLastRow();
+  if (last < 2) return { ok: true, log: [] };
+  const from = Math.max(2, last - n + 1);
+  const vals = sh.getRange(from, 1, last - from + 1, 6).getValues().reverse();
+  return { ok: true, log: vals.map((r) => ({ time: r[0] instanceof Date ? r[0].getTime() : r[0], event: r[1], id: r[2], device: r[3], user: r[4], detail: r[5] })) };
+}
+
+/** The fields of an index row that phones care about. */
+function meta_(r) {
+  const n = (v) => Number(v) || 0;
+  return { id: String(r.id), rig: String(r.rig), contractor: r.contractor, rigId: String(r.rigId), type: r.type, date: String(r.date),
+    inspector: r.inspector, reviewer: r.reviewer, status: r.status, version: n(r.version), updated: n(r.updated),
+    updatedBy: r.updatedBy, device: r.device, lockUser: r.lockUser, lockDevice: r.lockDevice, lockAt: n(r.lockAt),
+    lockLive: !!(r.lockDevice && n(r.lockAt) > Date.now() - LEASE_MS), seq: n(r.seq),
+    appsheetVersion: n(r.appsheetVersion), appsheetAt: n(r.appsheetAt), appsheetError: r.appsheetError, appsheetId: r.appsheetId,
+    emailKey: r.emailKey, emailedAt: n(r.emailedAt), emailError: r.emailError };
+}
+
+function lockedByOther_(r, device) { return r && r.lockDevice && String(r.lockDevice) !== String(device) && Number(r.lockAt) > Date.now() - LEASE_MS; }
+
+function validId_(id) { if (!/^[\w-]{4,40}$/.test(String(id || ''))) throw new Error('Bad id: ' + id); return String(id); }
+
+function readJson_(c, r) {
+  if (r.fileId) { try { return DriveApp.getFileById(String(r.fileId)).getBlob().getDataAsString(); } catch (e) { /* fall through */ } }
+  const it = dataFolder_(c, 'RigCheck_Inspections').getFilesByName(String(r.id) + '.json');
+  if (!it.hasNext()) throw new Error('Inspection file missing: ' + r.id);
+  return it.next().getBlob().getDataAsString();
+}
+
+function writeJson_(c, id, json, fileId) {
+  if (fileId) { try { const f = DriveApp.getFileById(String(fileId)); f.setContent(json); return f.getId(); } catch (e) { /* recreate */ } }
+  const folder = dataFolder_(c, 'RigCheck_Inspections');
+  const old = folder.getFilesByName(id + '.json');
+  if (old.hasNext()) { const f = old.next(); f.setContent(json); return f.getId(); }
+  return folder.createFile(id + '.json', json, 'application/json').getId();
+}
+
+/** Summary fields for the index, taken from the inspection itself. */
+function summary_(ins) {
+  const rig = ins.rig || {};
+  const status = ins.deleted ? 'deleted' : ins.review ? 'checked' : ins.status === 'complete' ? 'complete' : 'draft';
+  return { rig: String(rig.name || ''), contractor: rig.contractor || '', rigId: String(ins.rigId || rig.id || ''), type: ins.type || '',
+    date: ins.date || '', inspector: ins.inspector || '', reviewer: (ins.review && ins.review.name) || '', status: status };
+}
+
+// ======================================================================================================
+// Sync
+// ======================================================================================================
+/** Everything that changed since `since`. Inspection JSON is left out when the phone already has that version. */
+function pull_(c, since, have) {
+  const idx = readIndex_(c);
+  const rows = idx.rows.filter((r) => Number(r.seq) > since).sort((a, b) => Number(a.seq) - Number(b.seq));
+  const items = []; let size = 0; let last = since;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]; const m = meta_(r); const item = { meta: m };
+    if (r.status !== 'deleted' && Number(have[m.id] || -1) !== m.version) { item.json = readJson_(c, r); size += item.json.length; }
+    items.push(item); last = m.seq;
+    if (size > 3500000 || items.length >= 40) break;
+  }
+  const maxSeq = Number(PROPS.getProperty('SEQ') || 0);
+  return { ok: true, items: items, seq: last, more: last < maxSeq && items.length > 0, now: Date.now() };
+}
+
+/**
+ * Save one inspection. b = { id, baseVersion, json, device, user, lock, force, appsheet?, email? }.
+ *  - conflict: the server has a newer version than baseVersion → returns it so the phone can merge.
+ *  - locked:   someone else is editing (and force isn't set) → refused.
+ */
+function push_(c, ss, b) {
+  const id = validId_(b.id);
+  const ins = JSON.parse(b.json);
+  let res; let row;
+  withLock_(() => {
+    const idx = readIndex_(c); const r = idx.byId[id];
+    if (r && Number(r.version) !== Number(b.baseVersion || 0) && !b.force) {
+      res = { ok: true, conflict: true, meta: meta_(r), json: readJson_(c, r) }; return;
+    }
+    if (r && lockedByOther_(r, b.device) && !b.force) { res = { ok: true, locked: true, meta: meta_(r) }; return; }
+    const now = Date.now();
+    const version = (r ? Number(r.version) || 0 : 0) + 1;
+    row = r || { id: id, created: now };
+    Object.assign(row, summary_(ins), { version: version, updated: now, updatedBy: b.user || '', device: b.device || '' });
+    row.fileId = writeJson_(c, id, b.json, row.fileId);
+    if (b.lock && row.status !== 'checked' && row.status !== 'deleted') Object.assign(row, { lockUser: b.user || '', lockDevice: b.device || '', lockAt: now });
+    else if (!row.lockDevice || String(row.lockDevice) === String(b.device) || b.force) Object.assign(row, { lockUser: '', lockDevice: '', lockAt: '' });
+    if (b.appsheet && row.status === 'checked') {
+      b.appsheet.version = version;
+      writeNamed_(dataFolder_(c, 'RigCheck_AppSheet'), id + '.json', JSON.stringify(b.appsheet));
+      row.appsheetError = 'waiting';
+    }
+    row.seq = nextSeq_();
+    writeRow_(idx, row);
+    res = { ok: true, meta: meta_(row) };
+    if (b.force && r && lockedByOther_(r, b.device)) log_(c, 'takeover', id, b.device, b.user, 'from ' + r.lockUser + ' (' + r.lockDevice + ')');
+    log_(c, 'save v' + version, id, b.device, b.user, row.status + (b.appsheet ? ' +appsheet' : '') + (b.email ? ' +email' : ''));
+  });
+  if (res.conflict || res.locked) return res;
+  // After the save: AppSheet and email (each records its own outcome in the index).
+  if (b.appsheet && row.status === 'checked') res.appsheet = writeAppSheet_(c, ss, id);
+  if (b.email && row.status === 'checked') res.email = emailReport_(c, id, b.email);
+  res.meta = meta_(readIndex_(c).byId[id]);
+  return res;
+}
+
+function lock_(c, b) {
+  const id = validId_(b.id);
+  return withLock_(() => {
+    const idx = readIndex_(c); const r = idx.byId[id];
+    if (!r) return { ok: true, meta: null, granted: true };          // not on the server yet: nothing to lock
+    if (lockedByOther_(r, b.device) && !b.force) return { ok: true, granted: false, meta: meta_(r) };
+    const was = lockedByOther_(r, b.device) ? r.lockUser + ' (' + r.lockDevice + ')' : '';
+    Object.assign(r, { lockUser: b.user || '', lockDevice: b.device || '', lockAt: Date.now(), seq: nextSeq_() });
+    writeRow_(idx, r);
+    if (was) log_(c, 'takeover', id, b.device, b.user, 'from ' + was);
+    return { ok: true, granted: true, meta: meta_(r) };
+  });
+}
+
+function unlock_(c, b) {
+  const id = validId_(b.id);
+  return withLock_(() => {
+    const idx = readIndex_(c); const r = idx.byId[id];
+    if (!r || String(r.lockDevice) !== String(b.device)) return { ok: true };
+    Object.assign(r, { lockUser: '', lockDevice: '', lockAt: '', seq: nextSeq_() });
+    writeRow_(idx, r);
+    return { ok: true, meta: meta_(r) };
+  });
+}
+
+function writeNamed_(folder, name, content, mime) {
+  const old = folder.getFilesByName(name);
+  if (old.hasNext()) { const f = old.next(); f.setContent(content); return f; }
+  return folder.createFile(name, content, mime || 'application/json');
+}
+
+// ======================================================================================================
+// Photos
+// ======================================================================================================
+function photoName_(id) { if (!/^[\w:.-]{4,60}$/.test(String(id))) throw new Error('Bad photo id'); return String(id).replace(/:/g, '_') + '.jpg'; }
+
+function putPhotoById_(c, id, data) {
+  const folder = dataFolder_(c, 'RigCheck_Images'); const name = photoName_(id);
+  if (folder.getFilesByName(name).hasNext()) return { ok: true, existed: true };
+  folder.createFile(Utilities.newBlob(Utilities.base64Decode(data), 'image/jpeg', name));
+  return { ok: true };
+}
+
+function hasPhotos_(c, ids) {
+  const folder = dataFolder_(c, 'RigCheck_Images'); const have = {};
+  ids.slice(0, 200).forEach((id) => { have[id] = folder.getFilesByName(photoName_(id)).hasNext(); });
+  return { ok: true, have: have };
+}
+
+function getPhotoById_(c, id) {
+  const it = dataFolder_(c, 'RigCheck_Images').getFilesByName(photoName_(id));
+  if (!it.hasNext()) throw new Error('Photo not on the server yet');
+  const b = it.next().getBlob();
+  return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) };
+}
+
+function splitPath_(path) {
+  const m = /^([\w .\-]+_Images)\/([\w .,()&'\-]+\.(jpe?g|png))$/i.exec(String(path || ''));
+  if (!m) throw new Error('Bad photo path: ' + path);
+  return { dir: m[1], name: m[2] };
+}
+
+/** The folder an AppSheet photo path is written to: AppSheet's own folders in LIVE, the test photo folder in TEST. */
+function appSheetPhotoFolder_(c, dir) {
+  if (c.mode === 'LIVE' && c.folders[dir]) return DriveApp.getFolderById(c.folders[dir]);
+  return subFolder_(c.photoFolder, dir, true);
+}
+
+function putPhoto_(c, path, data) {
+  const p = splitPath_(path);
+  const folder = p.dir === 'RigCheck_Images' ? dataFolder_(c, 'RigCheck_Images') : appSheetPhotoFolder_(c, p.dir);
+  const old = folder.getFilesByName(p.name); while (old.hasNext()) old.next().setTrashed(true);
+  folder.createFile(Utilities.newBlob(Utilities.base64Decode(data), 'image/jpeg', p.name));
+  return { ok: true, path: path };
+}
+
+function getPhoto_(ss, c, path, contractor) {
+  const p = splitPath_(path);
+  if (contractor && !pathBelongsTo_(ss, path, contractor)) throw new Error('Not your photo');
+  const send = (f) => { const b = f.getBlob(); return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) }; };
+  if (c.folders[p.dir]) {
+    try { const files = DriveApp.getFolderById(c.folders[p.dir]).getFilesByName(p.name); if (files.hasNext()) return send(files.next()); } catch (e) { /* not shared */ }
+  }
+  const roots = [c.photoFolder, c.readFolder].filter(String);
+  for (let i = 0; i < roots.length; i++) {
+    try { const f = subFolder_(roots[i], p.dir, false); if (!f) continue; const files = f.getFilesByName(p.name); if (files.hasNext()) return send(files.next()); } catch (e) { /* no access */ }
+  }
+  throw new Error('Photo not found: ' + path);
+}
+
+/** Customers may only load photos referenced by their own rows. */
+function pathBelongsTo_(ss, path, contractor) {
+  const tabs = ['Findings', 'Mast Inspection', 'Substructure Inspection'];
+  for (let t = 0; t < tabs.length; t++) {
+    const sh = ss.getSheetByName(tabs[t]); if (!sh || sh.getLastRow() < 2) continue;
+    const h = headerMap_(sh); const ci = h.map['Drilling Contractor'];
+    const vals = sh.getRange(2, 1, sh.getLastRow() - 1, h.width).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (!sameContractor_(vals[i][ci], contractor)) continue;
+      if (vals[i].indexOf(path) >= 0) return true;
+    }
+  }
+  return false;
+}
+function sameContractor_(a, b) { return String(a || '').trim().split(' ')[0].toLowerCase() === String(b || '').trim().split(' ')[0].toLowerCase(); }
+
+// ======================================================================================================
+// AppSheet rows
+// ======================================================================================================
 function headerMap_(sh) {
   const lastCol = sh.getLastColumn();
   const hdr = sh.getRange(1, 1, 1, lastCol).getValues()[0];
@@ -134,19 +440,14 @@ function upsert_(sh, obj, opts) {
   return { action: at >= 0 ? 'updated' : 'added', row: rowNo, unknown: unknown };
 }
 
-function push_(ss, tables) {
+function pushRows_(ss, tables) {
   if (!tables || !tables.Inspections || !tables.Inspections.ID) throw new Error('Missing inspection');
   const insId = String(tables.Inspections.ID);
   const tab = (n) => { const s = ss.getSheetByName(n); if (!s) throw new Error('Tab not found: ' + n); return s; };
   const written = []; const unknown = {};
   const note = (n, r) => { if (r.unknown && r.unknown.length) unknown[n] = r.unknown; };
-
   if (tables.Rigs) { const r = upsert_(tab('Rigs'), tables.Rigs, { insertOnly: true }); if (r.action === 'added') written.push('Rigs +1'); }
-  ['Inspections', 'Mast Inspection', 'Substructure Inspection'].forEach((n) => {
-    const r = upsert_(tab(n), tables[n]); note(n, r); written.push(n + ' ' + r.action);
-  });
-
-  // Findings: replace this inspection's set (add/update the ones sent, remove ones deleted in the app)
+  ['Inspections', 'Mast Inspection', 'Substructure Inspection'].forEach((n) => { const r = upsert_(tab(n), tables[n]); note(n, r); written.push(n + ' ' + r.action); });
   const fsh = tab('Findings'); const fh = headerMap_(fsh);
   const keep = {}; (tables.Findings || []).forEach((f) => { keep[String(f.ID)] = true; const r = upsert_(fsh, f); note('Findings', r); });
   const last = fsh.getLastRow(); let removed = 0;
@@ -157,68 +458,119 @@ function push_(ss, tables) {
     }
   }
   written.push('Findings ' + (tables.Findings || []).length + (removed ? ' (−' + removed + ')' : ''));
-  return { ok: true, sheet: ss.getName(), written: written, unknownColumns: unknown };
+  return { written: written, unknownColumns: unknown };
 }
 
-// ---------- photos ----------
-function splitPath_(path) {
-  const m = /^([\w .\-]+_Images)\/([\w .,()&'\-]+\.(jpe?g|png))$/i.exec(String(path || ''));
-  if (!m) throw new Error('Bad photo path: ' + path);
-  return { dir: m[1], name: m[2] };
+function payloadIds_(t) {
+  return [t.Inspections.ID, t['Mast Inspection'].ID, t['Substructure Inspection'].ID].concat((t.Findings || []).map((f) => f.ID)).map(String);
 }
 
-function subFolder_(rootId, dir, create) {
-  const root = DriveApp.getFolderById(rootId);
-  const it = root.getFoldersByName(dir);
-  if (it.hasNext()) return it.next();
-  return create ? root.createFolder(dir) : null;
-}
-
-function putPhoto_(c, path, data) {
-  const p = splitPath_(path);
-  let folder;
-  if (c.mode === 'LIVE' && c.folders[p.dir]) folder = DriveApp.getFolderById(c.folders[p.dir]);   // the real AppSheet folder
-  else { if (!c.photoFolder) throw new Error('PHOTO_FOLDER_ID not set — run setup()'); folder = subFolder_(c.photoFolder, p.dir, true); }
-  const old = folder.getFilesByName(p.name); while (old.hasNext()) old.next().setTrashed(true);
-  folder.createFile(Utilities.newBlob(Utilities.base64Decode(data), 'image/jpeg', p.name));
-  return { ok: true, path: path };
-}
-
-function getPhoto_(ss, c, path, contractor) {
-  const p = splitPath_(path);
-  if (contractor && !pathBelongsTo_(ss, path, contractor)) throw new Error('Not your photo');
-  if (c.folders[p.dir]) {
-    try { const files = DriveApp.getFolderById(c.folders[p.dir]).getFilesByName(p.name);
-      if (files.hasNext()) { const b = files.next().getBlob(); return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) }; } } catch (e) { /* not shared */ }
-  }
-  const roots = [c.photoFolder, c.readFolder].filter(String);
-  for (let i = 0; i < roots.length; i++) {
-    try {
-      const f = subFolder_(roots[i], p.dir, false); if (!f) continue;
-      const files = f.getFilesByName(p.name);
-      if (files.hasNext()) { const b = files.next().getBlob(); return { ok: true, mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) }; }
-    } catch (e) { /* folder not shared with this account yet */ }
-  }
-  throw new Error('Photo not found (is APPSHEET_FOLDER_ID set and shared?)');
-}
-
-/** Customers may only load photos referenced by their own rows. */
-function pathBelongsTo_(ss, path, contractor) {
-  const tabs = ['Findings', 'Mast Inspection', 'Substructure Inspection'];
-  for (let t = 0; t < tabs.length; t++) {
-    const sh = ss.getSheetByName(tabs[t]); if (!sh || sh.getLastRow() < 2) continue;
-    const h = headerMap_(sh); const ci = h.map['Drilling Contractor'];
-    const vals = sh.getRange(2, 1, sh.getLastRow() - 1, h.width).getValues();
-    for (let i = 0; i < vals.length; i++) {
-      if (String(vals[i][ci]).indexOf(contractor.split(' ')[0]) !== 0) continue;
-      if (vals[i].indexOf(path) >= 0) return true;
+/** Write one checked inspection to AppSheet: copy its photos into the AppSheet folders, then upsert its rows. */
+function writeAppSheet_(c, ss, id) {
+  const setResult = (fields) => withLock_(() => {
+    const idx = readIndex_(c); const r = idx.byId[id]; if (!r) return;
+    Object.assign(r, fields, { seq: nextSeq_() }); writeRow_(idx, r);
+  });
+  let payload;
+  try {
+    const it = dataFolder_(c, 'RigCheck_AppSheet').getFilesByName(id + '.json');
+    if (!it.hasNext()) return { ok: false, error: 'No AppSheet data saved for this inspection' };
+    payload = JSON.parse(it.next().getBlob().getDataAsString());
+    const r = readIndex_(c).byId[id];
+    if (!r || r.status !== 'checked') return { ok: false, error: 'Not checked' };
+    if (Number(r.appsheetVersion) >= Number(payload.version)) return { ok: true, already: true };
+    const t = payload.tables;
+    if (!Number(r.appsheetVersion) && !payload.known) {
+      // First write: make sure none of our row IDs is already used by another AppSheet row.
+      const taken = idsExist_(ss, payloadIds_(t)).taken;
+      const clash = Object.keys(taken);
+      if (clash.length) throw new Error('ID clash: ' + clash.join(','));
     }
+    const src = dataFolder_(c, 'RigCheck_Images');
+    (payload.photos || []).forEach((p) => {
+      const sp = splitPath_(p.path);
+      const files = src.getFilesByName(photoName_(p.id));
+      if (!files.hasNext()) throw new Error('Photo not uploaded yet: ' + p.id);
+      const dest = appSheetPhotoFolder_(c, sp.dir);
+      const old = dest.getFilesByName(sp.name); while (old.hasNext()) old.next().setTrashed(true);
+      files.next().makeCopy(sp.name, dest);
+    });
+    const out = withLock_(() => pushRows_(ss, t));
+    setResult({ appsheetVersion: payload.version, appsheetAt: Date.now(), appsheetError: '', appsheetId: String(t.Inspections.ID) });
+    log_(c, 'appsheet', id, '', '', out.written.join('; ') + (Object.keys(out.unknownColumns).length ? ' · unknown columns: ' + JSON.stringify(out.unknownColumns) : ''));
+    return { ok: true, written: out.written, unknownColumns: out.unknownColumns, photos: (payload.photos || []).length };
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    setResult({ appsheetError: msg });
+    log_(c, 'appsheet failed', id, '', '', msg);
+    return { ok: false, error: msg };
   }
-  return false;
+}
+
+/** Retry every checked inspection that isn't in AppSheet yet (or just one). Runs every 10 minutes on a timer. */
+function retryAppSheet_(c, ss, onlyId) {
+  const idx = readIndex_(c); const done = [];
+  idx.rows.forEach((r) => {
+    if (onlyId && String(r.id) !== String(onlyId)) return;
+    if (r.status === 'checked' && Number(r.appsheetVersion) < Number(r.version) && !/^ID clash/.test(String(r.appsheetError))) {
+      done.push({ id: String(r.id), result: writeAppSheet_(c, ss, String(r.id)) });
+    }
+  });
+  return { ok: true, tried: done };
+}
+function retryAppSheet() { const c = cfg_(); retryAppSheet_(c, sheet_(c)); }
+
+// ======================================================================================================
+// Email
+// ======================================================================================================
+/** e = { key, to: [emails], subject, body, pdf (base64), filename }. Sent once per sign-off (key). */
+function emailReport_(c, id, e) {
+  const setResult = (fields) => withLock_(() => { const idx = readIndex_(c); const r = idx.byId[id]; if (!r) return; Object.assign(r, fields, { seq: nextSeq_() }); writeRow_(idx, r); });
+  try {
+    const r = readIndex_(c).byId[id];
+    if (r && String(r.emailKey) === String(e.key) && r.emailedAt) return { ok: true, already: true };
+    const to = (e.to || []).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x))).filter((x, i, a) => a.indexOf(x) === i);
+    if (!to.length) { setResult({ emailKey: e.key, emailError: 'No email addresses in the profiles' }); return { ok: false, error: 'No email addresses' }; }
+    const opts = { name: 'Veristic Manufacturing', htmlBody: e.body || '' };
+    if (e.pdf) {
+      const blob = Utilities.newBlob(Utilities.base64Decode(e.pdf), 'application/pdf', e.filename || (id + '.pdf'));
+      const rf = dataFolder_(c, 'RigCheck_Reports'); const old = rf.getFilesByName(blob.getName()); while (old.hasNext()) old.next().setTrashed(true);
+      rf.createFile(blob);
+      opts.attachments = [blob];
+    }
+    MailApp.sendEmail(to.join(','), e.subject || 'Inspection report', '', opts);
+    setResult({ emailKey: e.key, emailedAt: Date.now(), emailError: '' });
+    log_(c, 'email', id, '', '', to.join(', '));
+    return { ok: true, to: to };
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    setResult({ emailKey: e.key, emailError: msg });
+    return { ok: false, error: msg };
+  }
+}
+
+// ======================================================================================================
+// Records: the AppSheet tables, as read by every phone
+// ======================================================================================================
+function sheetData_(ss, stamp, customer) {
+  const s = DriveApp.getFileById(ss.getId()).getLastUpdated().getTime();
+  if (stamp && Number(stamp) === s) return { ok: true, unchanged: true, stamp: s };
+  const tz = ss.getSpreadsheetTimeZone();
+  const tables = {};
+  TABLES.forEach((n) => {
+    const sh = ss.getSheetByName(n); if (!sh) return;
+    const vals = sh.getDataRange().getValues();
+    const headers = vals[0].map((h) => String(h).trim());
+    const ci = headers.indexOf('Drilling Contractor');
+    let rows = vals.slice(1).filter((r) => r[0] !== '' && r[0] !== null);
+    if (customer) rows = rows.filter((r) => ci >= 0 && sameContractor_(r[ci], customer));
+    rows = rows.map((r) => r.map((v) => (v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v)));
+    tables[n] = { headers: headers, rows: rows };
+  });
+  return { ok: true, stamp: s, tables: tables };
 }
 
 // ---------- ID safety ----------
-/** Which of these IDs are already used anywhere in the sheet (so RigCheck can pick new ones before its first send). */
 function idsExist_(ss, ids) {
   const want = {}; ids.forEach((i) => { want[String(i)] = true; });
   const found = {};
@@ -228,29 +580,6 @@ function idsExist_(ss, ids) {
     sh.getRange(2, h.map.ID + 1, sh.getLastRow() - 1, 1).getValues().forEach((r) => { if (want[String(r[0])]) found[String(r[0])] = n; });
   });
   return { ok: true, taken: found };
-}
-
-// ---------- shared inspections (for the engineer check) ----------
-// Each inspection is a JSON file in "RigCheck_Inspections" under the photo folder; a short summary rides in the
-// file description so the list is quick. Photos travel as RigCheck_Images/<photo id>.jpg via putPhoto/getPhoto.
-function insFolder_(c) { if (!c.photoFolder) throw new Error('PHOTO_FOLDER_ID not set — run setup()'); return subFolder_(c.photoFolder, 'RigCheck_Inspections', true); }
-function putIns_(c, id, meta, json) {
-  if (!/^[\w-]{4,40}$/.test(String(id))) throw new Error('Bad id');
-  const f = insFolder_(c); const name = id + '.json';
-  const old = f.getFilesByName(name);
-  if (old.hasNext()) { const file = old.next(); file.setContent(json); file.setDescription(JSON.stringify(meta || {})); }
-  else f.createFile(name, json, 'application/json').setDescription(JSON.stringify(meta || {}));
-  return { ok: true };
-}
-function listIns_(c) {
-  const out = []; const it = insFolder_(c).getFiles();
-  while (it.hasNext()) { const f = it.next(); try { out.push(Object.assign(JSON.parse(f.getDescription() || '{}'), { id: f.getName().replace(/\.json$/, ''), updated: f.getLastUpdated().getTime() })); } catch (e) { /* skip */ } }
-  return { ok: true, list: out };
-}
-function getIns_(c, id) {
-  const it = insFolder_(c).getFilesByName(String(id) + '.json');
-  if (!it.hasNext()) throw new Error('Not found');
-  return { ok: true, json: it.next().getBlob().getDataAsString() };
 }
 
 // ---------- places: Google Maps links → coordinates, coordinates → county ----------
@@ -277,51 +606,68 @@ function place_(url, lat, lng) {
   return { ok: true, lat: lat, lng: lng, county: county, state: state };
 }
 
-// ---------- one-time setup (run from the editor) ----------
+// ======================================================================================================
+// One-time setup (run from the editor). Safe to run again after every update.
+// ======================================================================================================
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (ss.getId() === LIVE_SHEET_ID) throw new Error('This is the live sheet. Open the TEST copy and run setup() there.');
-  if (!PROPS.getProperty('MODE')) PROPS.setProperty('MODE', 'TEST');
-  if (!PROPS.getProperty('API_KEY')) PROPS.setProperty('API_KEY', Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8));
-  if (!PROPS.getProperty('CUSTOMER_TOKENS')) PROPS.setProperty('CUSTOMER_TOKENS', '{}');
-  if (!PROPS.getProperty('APPSHEET_FOLDER_ID')) PROPS.setProperty('APPSHEET_FOLDER_ID', ''); // placeholder: AppSheet's real image folder (read-only)
-  let folderId = PROPS.getProperty('PHOTO_FOLDER_ID');
-  if (!folderId) {
-    const parents = DriveApp.getFileById(ss.getId()).getParents();
-    const parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
-    const f = parent.createFolder('RigCheck TEST photos');
-    PHOTO_DIRS.forEach((d) => f.createFolder(d));
-    folderId = f.getId(); PROPS.setProperty('PHOTO_FOLDER_ID', folderId);
-  }
-  Logger.log('MODE: ' + PROPS.getProperty('MODE'));
-  Logger.log('API_KEY (paste into RigCheck → Settings): ' + PROPS.getProperty('API_KEY'));
-  Logger.log('Photo folder: ' + DriveApp.getFolderById(folderId).getUrl());
-  Logger.log('Next: Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → copy the /exec URL into RigCheck → Settings.');
+  if (ss.getId() === LIVE_SHEET_ID) throw new Error('This is the live sheet. Run setupLive() here instead, or open the TEST copy.');
+  if (PROPS.getProperty('MODE') === 'LIVE') throw new Error('This script is set to LIVE. Run setupLive() instead.');
+  PROPS.setProperty('MODE', 'TEST');
+  common_(ss, 'RigCheck TEST photos', true);
 }
 
-// ---------- going live (run from the editor of the script attached to the LIVE sheet) ----------
-/**
- * Sets this script up for the live AppSheet sheet: MODE=LIVE, locks it to this sheet's ID, new access key,
- * AppSheet photo folders for writing, and a "RigCheck (live)" folder next to the sheet for shared inspections.
- */
+/** Sets this script up for the live AppSheet sheet: MODE=LIVE, locked to this sheet, AppSheet photo folders for writing. */
 function setupLive() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (ss.getName().toUpperCase().indexOf('TEST') >= 0) throw new Error('This looks like the TEST sheet. Open the live sheet and run setupLive() there.');
   if (ss.getId() !== LIVE_SHEET_ID) Logger.log('Note: this sheet is not "API RP 4G 02" (' + LIVE_SHEET_ID + '). Continuing because you ran setupLive() on it.');
   PROPS.setProperty('MODE', 'LIVE');
   PROPS.setProperty('ALLOWED_SHEET_ID', ss.getId());
+  PROPS.setProperty('APPSHEET_FOLDERS', JSON.stringify(APPSHEET_FOLDERS_DEFAULT));
+  Object.keys(APPSHEET_FOLDERS_DEFAULT).forEach((k) => { const f = DriveApp.getFolderById(APPSHEET_FOLDERS_DEFAULT[k]); Logger.log('Photos for ' + k + ' -> ' + f.getName()); });
+  common_(ss, 'RigCheck (live)', false);
+}
+
+function common_(ss, folderName, testDirs) {
   if (!PROPS.getProperty('API_KEY')) PROPS.setProperty('API_KEY', Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8));
   if (!PROPS.getProperty('CUSTOMER_TOKENS')) PROPS.setProperty('CUSTOMER_TOKENS', '{}');
-  PROPS.setProperty('APPSHEET_FOLDERS', JSON.stringify(APPSHEET_FOLDERS_DEFAULT));
-  Object.keys(APPSHEET_FOLDERS_DEFAULT).forEach((k) => { const f = DriveApp.getFolderById(APPSHEET_FOLDERS_DEFAULT[k]); Logger.log('Photos for ' + k + ' -> ' + f.getName() + ' ' + f.getUrl()); });
   if (!PROPS.getProperty('PHOTO_FOLDER_ID')) {
     const parents = DriveApp.getFileById(ss.getId()).getParents();
     const parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
-    PROPS.setProperty('PHOTO_FOLDER_ID', parent.createFolder('RigCheck (live)').getId());
+    const f = parent.createFolder(folderName);
+    if (testDirs) PHOTO_DIRS.forEach((d) => f.createFolder(d));
+    PROPS.setProperty('PHOTO_FOLDER_ID', f.getId());
   }
-  Logger.log('MODE: LIVE, locked to sheet: ' + ss.getName());
-  Logger.log('API_KEY (paste into RigCheck → Settings → LIVE): ' + PROPS.getProperty('API_KEY'));
-  Logger.log('Next: Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → copy the /exec URL into RigCheck → Settings → LIVE.');
+  const c = cfg_();
+  ensureIndex_(c);
+  const moved = migrateShared_(c);
+  ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'retryAppSheet').forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('retryAppSheet').timeBased().everyMinutes(10).create();
+  MailApp.getRemainingDailyQuota(); // asks for the email permission now rather than on the first sign-off
+  Logger.log('MODE: ' + c.mode + ' · server ' + SERVER_VERSION);
+  Logger.log('API_KEY (paste into RigCheck → Settings): ' + c.key);
+  Logger.log('Data folder: ' + dataRoot_(c).getUrl());
+  Logger.log('Index (open this to see what the server has): https://docs.google.com/spreadsheets/d/' + PROPS.getProperty('INDEX_SHEET_ID'));
+  if (moved) Logger.log('Moved ' + moved + ' inspection(s) shared by the old version into the index.');
+  Logger.log('Next: Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy. (First time: Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone.)');
+}
+
+/** Inspections shared by v11 (files in RigCheck_Inspections with a summary in the description) → index rows. */
+function migrateShared_(c) {
+  return withLock_(() => {
+    const idx = readIndex_(c); let n = 0;
+    const it = dataFolder_(c, 'RigCheck_Inspections').getFiles();
+    while (it.hasNext()) {
+      const f = it.next(); const id = f.getName().replace(/\.json$/, '');
+      if (idx.byId[id] || !/^[\w-]{4,40}$/.test(id)) continue;
+      let ins; try { ins = JSON.parse(f.getBlob().getDataAsString()); } catch (e) { continue; }
+      const row = Object.assign({ id: id, created: f.getDateCreated().getTime() }, summary_(ins),
+        { version: 1, updated: f.getLastUpdated().getTime(), updatedBy: 'v11 share', fileId: f.getId(), seq: nextSeq_() });
+      writeRow_(idx, row); n++;
+    }
+    return n;
+  });
 }
 
 /** Adds "Series" and "Modifier" as the last two columns of the Rigs tab if they aren't there. Then regenerate the Rigs table in AppSheet. */
@@ -331,13 +677,13 @@ function addSeriesColumns() {
   ['Series', 'Modifier'].forEach((n) => { if (!(n in h.map)) { col++; sh.getRange(1, col).setValue(n); Logger.log('Added column ' + n); } else Logger.log(n + ' already there'); });
 }
 
-/** Optional: give a customer login read-only access to its own photos. Run e.g. addCustomerToken('Cactus Drilling'). */
+/** Give a customer login read-only access to its own records and photos. Run e.g. addCustomerToken('Cactus Drilling'). */
 function addCustomerToken(contractor) {
   const t = JSON.parse(PROPS.getProperty('CUSTOMER_TOKENS') || '{}');
   const token = Utilities.getUuid().replace(/-/g, '');
   t[token] = contractor; PROPS.setProperty('CUSTOMER_TOKENS', JSON.stringify(t));
-  Logger.log(contractor + ' photo token: ' + token + '  (add as "appsheet": {"url": "...", "photoToken": "' + token + '"} for that login in tools/users.json)');
+  Logger.log(contractor + ' token: ' + token);
 }
 
-/** Sets the AppSheet image folder the script may READ past photos from (the folder holding Findings_Images). */
+/** Sets an extra AppSheet image folder the script may READ past photos from. */
 function setAppSheetFolder(folderId) { DriveApp.getFolderById(folderId); PROPS.setProperty('APPSHEET_FOLDER_ID', folderId); Logger.log('ok'); }
