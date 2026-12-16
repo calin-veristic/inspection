@@ -42,7 +42,7 @@ export function fromSheet(tables, checklist) {
       mastSerial: serial(d['Mast Serial Number']), subSerial: serial(d['Substructure Serial Number']),
       hookLoad: num(d['Hook Load [kip]']), rotaryLoad: num(d['Rotary Load [kip]']), setbackLoad: num(d['Setback Load [kip]']),
       mastMfr: str(d['Mast Manufacturer']), mastDate: isoDate(d['Mast date of manufacture']), clearHeight: num(d['Mast Clear Height [ft]']),
-      mastType: str(d['Mast Type']), crown: str(d['Crown Assembly']),
+      mastType: str(d['Mast Type']), crown: str(d['Crown Assembly Make and Model'] || d['Crown Assembly']),
       mainSheaveQty: num(d['Main cluster sheave quantity']), mainSheaveDia: num(d['Main cluster sheave diameter']),
       fastSheaveQty: num(d['Fast line sheave quantity']), fastSheaveDia: num(d['Fast line sheave diameter']),
       deadSheaveQty: num(d['Dead line sheave quantity']), deadSheaveDia: num(d['Dead line sheave diameter']),
@@ -96,6 +96,7 @@ export function fromSheet(tables, checklist) {
     const inspector = str(ins.Inspector);
     past.push({
       id: iid, rigId: rid, rig, type: str(ins['Inspection Type']), date,
+      mastRowId: mastRows[iid] ? str(mastRows[iid].ID) : '', subRowId: subRows[iid] ? str(subRows[iid].ID) : '',
       inspector: inspector ? inspector.split('@')[0].replace(/\./g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()) : '',
       status: STATUS_FIX[str(ins.Status)] || str(ins.Status) || 'Unknown', origStatus: str(ins.Status),
       gps: gps(ins['GPS Location']),

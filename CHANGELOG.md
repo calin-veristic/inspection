@@ -1,5 +1,10 @@
 # Changelog
 
+## v12.2.0 — 2026-12-15
+
+- **Continue in RigCheck**: an inspection started in AppSheet and still in progress can be finished in RigCheck (rig page → Continue, or the record's documents screen). Ratings, notes, findings and their photos come across; it keeps AppSheet's own row IDs, so when it's checked the same AppSheet rows are updated — no duplicates. Once continued, finish it in RigCheck only.
+- Reads the rigs' crown column whether it's called "Crown Assembly" or "Crown Assembly Make and Model".
+
 ## v12.1.0 — 2026-12-15
 
 - **Look up a rig** (Home → Look up a rig, or tap a rig name in Records): specs, next Cat III / Cat IV due, last inspections, and every inspection of that rig with its documents. Start an inspection from there.

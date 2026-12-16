@@ -308,6 +308,39 @@ async function emailDialog(src, id) {
   });
 }
 
+// ---------- CONTINUE AN INSPECTION STARTED IN APPSHEET ----------
+/**
+ * Turns an in-progress AppSheet inspection into a RigCheck inspection. It keeps AppSheet's own row IDs
+ * (inspection, mast row, substructure row, findings) so that when it's checked the server updates those same rows
+ * instead of adding new ones. Photos already in AppSheet stay where they are.
+ */
+async function continuePast(id) {
+  if (S.role !== 'admin') return;
+  await sync.syncNow('before continuing an AppSheet inspection');
+  const mine = (await db.all('inspections')).find((i) => !i.deleted && (i.appsheet?.insId === id || i.id === id));
+  if (mine) { toast('Already continued in RigCheck — opening it'); go(`#/i/${mine.id}/mast`); return; }
+  const p = S.past.find((x) => x.id === id); const src = pastInspection(id);
+  if (!p || !src) { toast('Inspection not found'); return; }
+  if (!confirm(`Continue Rig ${p.rig.name} (${fmtDate(p.date)}) in RigCheck?\n\nFrom now on finish it in RigCheck only — don't keep editing it in AppSheet, or one will overwrite the other. When it's checked, RigCheck updates the same AppSheet rows (no duplicate).`)) return;
+  const rig = S.rigs.find((r) => r.id === p.rigId) || p.rig;
+  const now = Date.now();
+  const ins = {
+    id: uid(), created: now, updated: now, status: 'draft',
+    rigId: p.rigId, rig: { ...rig }, type: p.type || 'Cat III', date: p.date, inspector: S.profile?.name || p.inspector || '',
+    gps: p.gps || null, previous: null,
+    conditions: { mastPosition: '', subPosition: '', mastNameplate: null, mastCompNums: null, mastDrawings: null, subNameplate: null, subCompNums: null, subDrawingAvail: null, subDrawings: null, ...(p.conditions || {}) },
+    ratings: { ...src.ratings }, auto: {}, hints: {}, sectionsOff: [], notes: {}, text: { ...(p.text || {}) }, photos: JSON.parse(JSON.stringify(src.photos || {})),
+    findings: src.findings.map((f) => ({ ...f, asId: f.id, id: uid(), updated: now })), carried: [], signature: null, completedAt: null,
+    appsheet: { insId: id, mastRowId: p.mastRowId || undefined, subRowId: p.subRowId || undefined, sent: { imported: now } },
+    importedFrom: { id, at: now },
+  };
+  await db.put('inspections', ins);
+  S.ins = ins; S.openSec = {}; S.readOnly = false; sync.beginEdit(ins.id);
+  sync.log(`Continued AppSheet inspection ${id} (rig ${p.rig.name}) in RigCheck as ${ins.id}`);
+  toast(`Rig ${p.rig.name} — continue where AppSheet left off`, 4000);
+  go(`#/i/${ins.id}/mast`);
+}
+
 // ---------- RIG LOOKUP ----------
 function renderRigs() {
   const contractors = ['All', ...new Set(S.rigs.map((r) => r.contractor))];
@@ -373,7 +406,7 @@ async function renderRig(id) {
         const href = x.src === 'App' ? `#/i/${x.ins.id}/review` : `#/past/${x.ins.id}`;
         return `<div class="ri-row"><a href="${href}" class="ri-main"><b>${fmtDate(x.ins.date)} · ${esc(x.ins.type || '—')}</b>
           <span class="muted sm">${esc(x.ins.inspector || '—')} · ${x.ins.findings.length} finding${x.ins.findings.length === 1 ? '' : 's'}${x.ins.findings.filter((f) => f.status !== 'Repaired').length ? ` (${x.ins.findings.filter((f) => f.status !== 'Repaired').length} open)` : ''}</span></a>
-          <span class="ri-side">${done && res ? `<span class="chip t-${res.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[res.tone]}</span>` : `<span class="chip draft">${esc(status(x))}</span>`}
+          <span class="ri-side">${x.src === 'AppSheet' && !done && S.role === 'admin' ? `<button class="btn primary sm" data-act="continue-past" data-id="${esc(x.ins.id)}">Continue</button>` : ''}${done && res ? `<span class="chip t-${res.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[res.tone]}</span>` : `<span class="chip draft">${esc(status(x))}</span>`}
             ${done ? `<a class="iconbtn sm" href="${x.src === 'App' ? `#/i/${x.ins.id}/report` : `#/past/${x.ins.id}`}" title="Documents">${icon('doc')}</a>${S.role === 'admin' ? `<button class="iconbtn sm" data-act="email-doc" data-src="${x.src}" data-id="${esc(x.ins.id)}" title="Email documents">${icon('mail')}</button>` : ''}` : ''}</span></div>`;
       }).join('')}</div>` : '<p class="muted">No inspections on record.</p>'}
     </section>
@@ -440,7 +473,13 @@ async function route() {
     const ins = pastInspection(parts[1]); if (!ins) { go('#/records'); return; }
     document.body.classList.add('print-mode');
     const back = S.lastList || '#/records';
-    return renderReport(app, { ...S, ins }, { esc, photoURL, back, certOnly: parts[2] === 'cert', email: S.role === 'admin' ? `data-src="AppSheet" data-id="${esc(ins.id)}"` : '' });
+    const unfinished = !/^complete$/i.test(ins.status || '');
+    await renderReport(app, { ...S, ins }, { esc, photoURL, back, certOnly: parts[2] === 'cert', email: S.role === 'admin' && !unfinished ? `data-src="AppSheet" data-id="${esc(ins.id)}"` : '' });
+    if (S.role === 'admin' && unfinished) {
+      const mine = (await db.all('inspections')).find((i) => !i.deleted && i.appsheet?.insId === ins.id);
+      $('.rp-toolbar .grow')?.insertAdjacentHTML('afterend', mine ? `<a class="btn primary" href="#/i/${mine.id}/review">Open in RigCheck</a>` : `<button class="btn primary" data-act="continue-past" data-id="${esc(ins.id)}">Continue in RigCheck</button>`);
+    }
+    return;
   }
   if (S.ins && !(parts[0] === 'i' && parts[1] === S.ins.id)) { sync.endEdit(S.ins.id); S.readOnly = false; S.ins = null; }
   if (parts[0] === 'rigs') return renderRigs();
@@ -1355,6 +1394,7 @@ document.addEventListener('click', async (e) => {
       save(); renderInspection(); toast(`${seriesLabel(rigSeries(ins.rig))} defaults applied · ${n} items N/A`); break;
     }
     case 'email-doc': await emailDialog(d.src, d.id); break;
+    case 'continue-past': await continuePast(d.id); break;
     case 'rig-start': startRig(d.rig); break;
     case 'as-save': await saveSettings(); break;
     case 'as-test': await saveSettings(true); break;

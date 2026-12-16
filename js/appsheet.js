@@ -86,6 +86,7 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
       else if (it.kind === 'photo') {
         it.keys.forEach((h) => { row[h] = ''; });
         (ins.photos[k] || []).slice(0, it.keys.length).forEach((pid, i) => {
+          if (String(pid).startsWith('remote:')) { row[it.keys[i]] = pid.slice(7); return; }   // already in AppSheet
           const path = `${sheet}_Images/${rowId}.${safe(it.keys[i])}.${stamp}.jpg`;
           row[it.keys[i]] = path; photos.push({ id: pid, path });
         });
@@ -102,6 +103,7 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
     for (const sec of checklist[p]) for (const g of sec.groups) for (const it of g.items) {
       if (it.kind !== 'rate') continue;
       (ins.photos[`${p}:${it.key}`] || []).forEach((pid, j) => {
+        if (String(pid).startsWith('remote:')) return;
         const slot = slots.find((h) => !row[h]);
         const name = slot ? safe(slot) : `Issue ${it.code}${j ? ` (${j + 1})` : ''}`;
         const path = `${sheet}_Images/${rowId}.${name}.${stamp}.jpg`;
@@ -118,7 +120,7 @@ export function buildRows(ins, checklist, { inspectorEmail = '' } = {}) {
   const findings = ins.findings.map((f) => {
     const t = stamp;
     const fid = f.asId || f.id;
-    const ph = (id, col) => { if (!id) return ''; const path = `Findings_Images/${fid}.${col}.${t}.jpg`; photos.push({ id, path }); return path; };
+    const ph = (id, col) => { if (!id) return ''; if (String(id).startsWith('remote:')) return id.slice(7); const path = `Findings_Images/${fid}.${col}.${t}.jpg`; photos.push({ id, path }); return path; };
     return {
       ID: fid, 'Inspection ID': insId, 'Drilling Contractor': ins.rig.contractor, 'Rig Name': ins.rig.name, 'Inspection Date': ins.date,
       'Damage Type': f.part || '', 'Damage Description': f.damage || '',
