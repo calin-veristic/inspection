@@ -5,7 +5,7 @@ import { sealSVG } from './seal.js';
 
 const yn = (v) => (v === true ? 'Yes' : v === false ? 'No' : '—');
 
-export async function renderReport(app, S, { esc, photoURL, back, certOnly = false, openHref = '', forPdf = false }) {
+export async function renderReport(app, S, { esc, photoURL, back, certOnly = false, openHref = '', forPdf = false, view = '', email = '' }) {
   const ins = S.ins; const r = ins.rig; const st = stats(ins, S.checklist); const res = result(ins, st);
   const iss = issues(ins, S.checklist);
   const actions = iss.filter((i) => i.rating !== 'U' );
@@ -42,12 +42,16 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   const foot = `<div class="rp-foot"><span>${esc(CONFIG.companyContact)}</span><span>This report is valid only in its entirety.</span></div>`;
 
   const safe = (x) => String(x || '').replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!forPdf) document.title = [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, cert ? `COI ${certNo}` : ''].filter(Boolean).join(' - ');
+  // Print / save names: customer, rig, CAT type + ID, and "COI <cert no.>" when the certificate is included.
+  const titleFor = (v) => [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, cert && v !== 'report' ? `COI ${certNo}` : '', v === 'report' && cert ? 'Report' : ''].filter(Boolean).join(' - ');
+  const startView = !cert ? 'report' : certOnly ? 'cert' : view || 'both';
+  if (!forPdf) document.title = titleFor(startView);
   app.innerHTML = `
   <div class="rp-toolbar no-print">
     <a class="btn ghost" href="${openHref || back}">← ${openHref ? 'Inspection' : 'Back'}</a>
     <span class="grow"></span>
-    ${cert ? '<label class="rp-opt"><input type="checkbox" id="rp-cert" checked> Certificate</label>' : '<span class="rp-opt">Report only — no certificate</span>'}
+    ${cert ? `<div class="seg rp-opt rp-view">${[['both', 'Both'], ['report', 'Report'], ['cert', 'Certificate']].map(([k, l]) => `<button data-view="${k}" class="${startView === k ? 'on' : ''}">${l}</button>`).join('')}</div>` : '<span class="rp-opt">Report only — no certificate</span>'}
+    ${email ? `<button class="btn ghost" data-act="email-doc" ${email}><span class="wide-only">Email</span><span class="narrow-only">✉</span></button>` : ''}
     <button class="btn primary" onclick="window.print()"><span class="wide-only">Print / Save as PDF</span><span class="narrow-only">Print / PDF</span></button>
   </div>
   <div class="rp">
@@ -171,15 +175,20 @@ export async function renderReport(app, S, { esc, photoURL, back, certOnly = fal
   </div>`;
 
   if (!forPdf) fitReport();
-  if (cert) document.getElementById('rp-cert').addEventListener('change', (e) => { document.getElementById('cert').hidden = !e.target.checked; fitReport(); });
+  const setView = (v) => {
+    app.querySelectorAll('.rp-page').forEach((el) => { el.hidden = v === 'cert'; });
+    const c = document.getElementById('cert'); if (c) c.hidden = v === 'report';
+    app.querySelectorAll('.rp-view button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+    if (!forPdf) { document.title = titleFor(v); fitReport(); }
+  };
+  if (cert) app.querySelectorAll('.rp-view button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   else document.getElementById('cert').remove();
-  if (certOnly) {
+  if (startView !== 'both') setView(startView);
+  if (certOnly && forPdf) {
     app.querySelectorAll('.rp-page').forEach((el) => el.remove());
-    document.querySelector('.rp-opt').remove();
-    if (!cert) app.querySelector('.rp').insertAdjacentHTML('afterbegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
-    fitReport();
     return;
   }
+  if (certOnly && !cert) app.querySelector('.rp').insertAdjacentHTML('afterbegin', '<p class="no-print" style="color:#fff">No certificate was issued for this inspection.</p>');
 
   // finding photos: location (with marks) beside the close-up, one row per finding
   const fRows = ins.findings.map((f, i) => ({ f, i, shots: [

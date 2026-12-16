@@ -43,6 +43,8 @@ const I = {
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="9.5" y="4" width="5" height="11" rx="1"/><rect x="16" y="4" width="5" height="7" rx="1"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  rig: '<path d="M8 21l4-18 4 18M9.3 15h5.4M10.3 10h3.4M6 21h12"/><circle cx="12" cy="3" r="1"/>',
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/>',
   sync: '<path d="M20 11A8 8 0 0 0 5.3 6.3L3 8.5M4 13a8 8 0 0 0 14.7 4.7L21 15.5"/><path d="M3 4v4.5h4.5M21 20v-4.5h-4.5"/>',
@@ -97,13 +99,21 @@ async function start(data) {
   checkForUpdate(false);
 }
 
+/** Rig names compared loosely: case, a leading "Rig" and leading zeros don't matter ("Rig 00101" = "101"). */
+const rigKey = (n) => String(n ?? '').trim().toLowerCase().replace(/^rig\s*/, '').replace(/^0+(?=\d)/, '');
+
 // ---------- records data: the AppSheet sheet (cached on the phone), falling back to the data built into the app ----------
 async function applySheet(cache) {
   let src = S.bundle;
   if (cache?.tables) { try { src = fromSheet(cache.tables, S.checklist); S.sheetAt = cache.at; } catch (e) { sync.log(`Could not read the AppSheet data: ${e.message}`, 'error'); } }
   const userRigs = S.role === 'admin' ? await db.all('rigs') : [];
   const rigs = [...src.rigs];
-  const add = (r) => { if (r && r.id && !rigs.some((x) => x.id === r.id)) rigs.push(r); };
+  const add = (r) => {
+    if (!r || !r.id) return;
+    const i = rigs.findIndex((x) => x.id === r.id);
+    if (i < 0) rigs.push(r);
+    else if (rigs[i].name !== r.name && rigKey(rigs[i].name) === rigKey(r.name) && String(r.name).length > String(rigs[i].name).length) rigs[i] = { ...rigs[i], name: r.name };  // "00101" read back from Sheets as 101
+  };
   userRigs.forEach(add);
   if (S.role === 'admin') (await db.all('inspections')).forEach((i) => add(i.rig && { ...i.rig, id: i.rigId || i.rig.id }));
   Object.assign(S, { rigs, history: src.history, past: src.past, pastCache: {} });
@@ -145,9 +155,10 @@ const syncHooks = {
     const to = [ins.inspectorEmail, ins.review.email].filter(Boolean);
     if (!to.length) return null;
     const name = reportName(ins);
-    let pdf = null;
-    try { pdf = await reportPdf(ins, { S, esc, photoURL }); } catch (e) { sync.log(`PDF not made for rig ${ins.rig.name}: ${e.message} — emailing without it`, 'error'); }
-    return { key, to, filename: `${name}.pdf`, pdf,
+    let files = [];
+    try { files = await docFiles(ins, { report: true, cert: true }); } catch (e) { sync.log(`PDF not made for rig ${ins.rig.name}: ${e.message} — emailing without it`, 'error'); }
+    const pdf = files.length;
+    return { key, to, files,
       subject: `${name} — checked`,
       body: `<p>Rig ${esc(ins.rig.name)} (${esc(ins.rig.contractor)}) ${esc(ins.type)} inspection of ${fmtDate(ins.date)} was checked by ${esc(ins.review.name)} on ${fmtDate(ins.review.date)}.</p>
         <p>Inspector: ${esc(ins.inspector)}${ins.inspectorEmail ? ` (${esc(ins.inspectorEmail)})` : ''}<br>${pdf ? 'The report' + (certIssued(ins, result(ins, stats(ins, S.checklist))) ? ' and certificate are' : ' is') + ' attached.' : 'The PDF could not be made on the phone — open the inspection in RigCheck to print it.'}</p>
@@ -155,7 +166,7 @@ const syncHooks = {
   },
   merge: (server, local) => mergeTwo(server, local),
   onRemote: (ids) => {
-    applySheet(null).catch(() => {});
+    syncStore.get('sheet', null).then(applySheet).catch(() => {});
     if (S.ins && ids.includes(S.ins.id) && location.hash.startsWith(`#/i/${S.ins.id}`)) {
       db.get('inspections', S.ins.id).then((fresh) => {
         if (!fresh) { toast('This inspection was deleted on another phone'); S.ins = null; go('#/'); return; }
@@ -240,6 +251,139 @@ function reportName(ins) {
   return [safe(r.contractor), `Rig ${safe(r.name)}`, `${safe(ins.type).toUpperCase()} ${ins.id}`, certIssued(ins, res) ? `COI ${safe(certNo)}` : ''].filter(Boolean).join(' - ');
 }
 
+// ---------- DOCUMENTS: report and certificate as separate PDFs, and emailing them ----------
+/** Base64 PDFs for an inspection: [{ name, data }]. The certificate is only included when one was issued. */
+async function docFiles(ins, { report = true, cert = true } = {}) {
+  const res = result(ins, stats(ins, S.checklist)); const hasCert = certIssued(ins, res);
+  const base = reportName({ ...ins, certMode: 'none' });            // customer - rig - CAT type id
+  const certNo = `${(ins.rig.contractor || 'XX').slice(0, 3).toUpperCase()}${ins.rig.name}-${ins.date.replace(/-/g, '').slice(2)}`;
+  const out = [];
+  if (report) out.push({ name: `${base}${hasCert ? ' - Report' : ''}.pdf`, data: await reportPdf(ins, { S, esc, photoURL }, 'report') });
+  if (cert && hasCert) out.push({ name: `${base} - COI ${certNo.replace(/[^\p{L}\p{N} ._-]/gu, '')}.pdf`, data: await reportPdf(ins, { S, esc, photoURL }, 'cert') });
+  return out;
+}
+
+async function insFor(src, id) {
+  if (src === 'App') return (S.ins?.id === id ? S.ins : null) || db.get('inspections', id);
+  return pastInspection(id);
+}
+
+/** Email the report and/or certificate of one inspection, with your own subject and message. */
+async function emailDialog(src, id) {
+  if (S.role !== 'admin') return;
+  const ins = await insFor(src, id); if (!ins) { toast('Inspection not found'); return; }
+  const res = result(ins, stats(ins, S.checklist)); const hasCert = certIssued(ins, res);
+  const last = await kvGet('lastEmailTo', '');
+  const w = document.createElement('div'); w.className = 'qf-wrap email-dlg';
+  w.innerHTML = `<form class="qf done" role="dialog" style="padding:6px 16px 16px">
+    <div class="qf-saved">${icon('mail')}<b>Email documents</b><span>Rig ${esc(ins.rig.name)} · ${esc(ins.rig.contractor)} · ${esc(ins.type)} · ${fmtDate(ins.date)}</span></div>
+    <label class="field"><span>To <small class="muted">(separate several with commas)</small></span><input name="to" type="email" multiple inputmode="email" autocomplete="email" value="${esc(last)}" placeholder="name@company.com" required></label>
+    <label class="field"><span>Subject</span><input name="subject" value="${esc(`${ins.rig.contractor} - Rig ${ins.rig.name} - ${ins.type} inspection ${fmtDate(ins.date)}`)}"></label>
+    <label class="field"><span>Message</span><textarea name="message" rows="5">${esc(`Hello,\n\nPlease find attached the API RP 4G ${ins.type} inspection ${hasCert ? 'report and certificate' : 'report'} for Rig ${ins.rig.name}, inspected ${fmtDate(ins.date)}.\n\nBest regards,\n${S.profile?.name || ''}\nVeristic Manufacturing`)}</textarea></label>
+    <div class="field"><span>Attach</span>
+      <label class="chk"><input type="checkbox" name="report" checked> Inspection report (PDF)</label>
+      ${hasCert ? '<label class="chk"><input type="checkbox" name="cert" checked> Certificate of inspection (PDF)</label>' : '<p class="muted sm">No certificate was issued for this inspection.</p>'}
+    </div>
+    <div class="actions row"><button type="button" class="btn ghost" data-c="close">Cancel</button><button type="submit" class="btn primary grow">${icon('send')} Send</button></div>
+    <p class="muted sm">Sent from the Google account that runs the RigCheck server. Needs signal.</p>
+  </form>`;
+  document.body.appendChild(w); requestAnimationFrame(() => w.classList.add('in'));
+  const f = w.querySelector('form');
+  w.addEventListener('click', (e) => { if (e.target.closest('[data-c="close"]') || e.target === w) w.remove(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!navigator.onLine) { toast('Emailing needs signal'); return; }
+    const want = { report: f.report.checked, cert: !!f.cert?.checked };
+    if (!want.report && !want.cert) { toast('Pick at least one document'); return; }
+    const btn = f.querySelector('[type="submit"]'); btn.disabled = true; btn.textContent = 'Making PDFs…';
+    try {
+      const files = await docFiles(ins, want);
+      btn.textContent = 'Sending…';
+      const dev = await sync.device();
+      const r = await call('email', { to: f.to.value, subject: f.subject.value, message: f.message.value, files, id: ins.id, user: S.profile?.name || dev.name, device: dev.id }, { timeout: 120000 });
+      await kvSet('lastEmailTo', f.to.value);
+      w.remove(); toast(`Sent to ${r.to.join(', ')}`, 4000);
+      sync.log(`Emailed ${files.map((x) => x.name).join(' + ')} to ${r.to.join(', ')}`);
+    } catch (err) { toast(`Not sent: ${err.message}`, 5000); btn.disabled = false; btn.innerHTML = `${icon('send')} Send`; }
+  });
+}
+
+// ---------- RIG LOOKUP ----------
+function renderRigs() {
+  const contractors = ['All', ...new Set(S.rigs.map((r) => r.contractor))];
+  S.rigQ ??= ''; S.rigC ??= S.role === 'customer' ? 'All' : 'All';
+  app.innerHTML = `${S.role === 'customer' ? topbarCustomer() : topbar()}
+  <main class="wrap">
+    <a class="back" href="#/">${icon('back')} Home</a>
+    <h1 class="page-title">Look up a rig</h1>
+    <div class="search">${icon('search')}<input id="rq" type="search" placeholder="Rig number, serial or contractor" value="${esc(S.rigQ)}" autocomplete="off"></div>
+    ${contractors.length > 2 ? `<div class="chips scroll">${contractors.map((c) => `<button class="chip-btn ${S.rigC === c ? 'on' : ''}" data-rc="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : ''}
+    <div id="rlist" class="riglist"></div>
+  </main>`;
+  netPill();
+  const draw = () => {
+    const q = S.rigQ.toLowerCase(); const k = rigKey(S.rigQ);
+    const rigs = S.rigs.filter((r) => (S.rigC === 'All' || r.contractor === S.rigC)
+      && (!q || rigKey(r.name).startsWith(k) || [r.name, r.contractor, r.mastSerial, r.subSerial].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => a.contractor.localeCompare(b.contractor) || (parseFloat(a.name) - parseFloat(b.name)) || String(a.name).localeCompare(String(b.name)));
+    $('#rlist').innerHTML = rigs.map((r) => {
+      const dd = dueDates(r.id, S.past); const days = dd.cat3 ? Math.round((new Date(dd.cat3) - Date.now()) / 864e5) : null;
+      return `<a class="card rig-card" href="#/rig/${encodeURIComponent(r.id)}">
+        <div class="rig-no"><small>Rig</small>${esc(r.name)}</div>
+        <div class="rig-info"><b>${esc(r.contractor)} <span class="schip">${esc(seriesLabel(rigSeries(r)))}</span></b>
+          <span class="mono sm">${esc(r.mastSerial || '—')} / ${esc(r.subSerial || '—')}</span></div>
+        <div class="rig-last">${days == null ? '<small>No Cat III</small>' : `<small>Cat III due</small><span class="${days < 0 ? 'err-text' : days < 90 ? 'warn-text' : ''}">${fmtDate(dd.cat3)}</span>`}</div>
+      </a>`;
+    }).join('') || '<div class="empty">No rigs match.</div>';
+  };
+  draw();
+  $('#rq').addEventListener('input', (e) => { S.rigQ = e.target.value; draw(); });
+  $$('[data-rc]').forEach((b) => b.addEventListener('click', () => { S.rigC = b.dataset.rc; renderRigs(); }));
+}
+const topbarCustomer = () => topbar();
+
+async function renderRig(id) {
+  const rig = S.rigs.find((r) => r.id === id);
+  if (!rig) { app.innerHTML = `${topbar()}<main class="wrap"><a class="back" href="#/rigs">${icon('back')} Rigs</a><div class="empty">Rig not found.</div></main>`; return; }
+  S.lastList = `#/rig/${encodeURIComponent(id)}`;
+  const local = S.role === 'admin' ? (await db.all('inspections')).filter((i) => !i.deleted && (i.rigId || i.rig?.id) === id) : [];
+  const inApp = new Set(local.map((i) => i.appsheet?.insId || i.id));
+  const rows = [...local.map((i) => ({ ins: i, src: 'App' })), ...S.past.filter((p) => p.rigId === id && !inApp.has(p.id)).map((p) => ({ ins: pastInspection(p.id), src: 'AppSheet' }))]
+    .sort((a, b) => (a.ins.date < b.ins.date ? 1 : -1));
+  const dd = dueDates(id, S.past); const now = Date.now();
+  const days = (d) => (d ? Math.round((new Date(d) - now) / 864e5) : null);
+  const dueTxt = (d) => { const n = days(d); return d ? `${fmtDate(d)} <span class="${n < 0 ? 'err-text' : n < 90 ? 'warn-text' : 'muted'}">(${n < 0 ? `${-n} days overdue` : `in ${n} days`})</span>` : '<span class="muted">—</span>'; };
+  const lastOf = (t) => rows.find((x) => x.ins.type === t && (x.src === 'App' ? x.ins.review : x.ins.status === 'Complete'));
+  const spec = (k, label) => { const v = rig[k]; return v === null || v === undefined || v === '' ? '' : `<div><dt>${esc(label)}</dt><dd>${esc(v)}${/Load/.test(label) ? ' kip' : ''}</dd></div>`; };
+  const status = (x) => (x.src === 'App' ? (x.ins.review ? 'Checked' : x.ins.status === 'complete' ? 'Ready for check' : 'In progress') : x.ins.status);
+  app.innerHTML = `${topbar()}
+  <main class="wrap rig-page">
+    <a class="back" href="#/rigs" data-act="back">${icon('back')} Back</a>
+    <div class="rig-hero card"><div class="rig-no big"><small>Rig</small>${esc(rig.name)}</div>
+      <div><h1>${esc(rig.contractor)}</h1><span class="schip">${esc(seriesLabel(rigSeries(rig)))}${rig.modifier ? ` · ${esc(rig.modifier)}` : ''}</span>
+      <div class="mono sm muted">Mast ${esc(rig.mastSerial || '—')} · Sub ${esc(rig.subSerial || '—')}</div></div></div>
+    <section class="card"><h2>Due dates</h2>
+      <dl class="kv2"><dt>Next Cat III</dt><dd>${dueTxt(dd.cat3)}</dd><dt>Next Cat IV</dt><dd>${dueTxt(dd.cat4)}</dd>
+        <dt>Last Cat III</dt><dd>${lastOf('Cat III') ? fmtDate(lastOf('Cat III').ins.date) : '—'}</dd><dt>Last Cat IV</dt><dd>${lastOf('Cat IV') ? fmtDate(lastOf('Cat IV').ins.date) : '—'}</dd></dl>
+      ${S.role === 'admin' ? `<button class="btn primary" data-act="rig-start" data-rig="${esc(rig.id)}">${icon('plus')} Start an inspection</button>` : ''}
+    </section>
+    <section class="card"><h2>Inspections · ${rows.length}</h2>
+      ${rows.length ? `<div class="rig-ins">${rows.map((x) => {
+        const st = stats(x.ins, S.checklist); const res = st.done ? result(x.ins, st) : null; const done = status(x) === 'Complete' || status(x) === 'Checked';
+        const href = x.src === 'App' ? `#/i/${x.ins.id}/review` : `#/past/${x.ins.id}`;
+        return `<div class="ri-row"><a href="${href}" class="ri-main"><b>${fmtDate(x.ins.date)} · ${esc(x.ins.type || '—')}</b>
+          <span class="muted sm">${esc(x.ins.inspector || '—')} · ${x.ins.findings.length} finding${x.ins.findings.length === 1 ? '' : 's'}${x.ins.findings.filter((f) => f.status !== 'Repaired').length ? ` (${x.ins.findings.filter((f) => f.status !== 'Repaired').length} open)` : ''}</span></a>
+          <span class="ri-side">${done && res ? `<span class="chip t-${res.tone}">${{ ok: 'Fit', m: 'Conditions', x: 'Not fit' }[res.tone]}</span>` : `<span class="chip draft">${esc(status(x))}</span>`}
+            ${done ? `<a class="iconbtn sm" href="${x.src === 'App' ? `#/i/${x.ins.id}/report` : `#/past/${x.ins.id}`}" title="Documents">${icon('doc')}</a>${S.role === 'admin' ? `<button class="iconbtn sm" data-act="email-doc" data-src="${x.src}" data-id="${esc(x.ins.id)}" title="Email documents">${icon('mail')}</button>` : ''}` : ''}</span></div>`;
+      }).join('')}</div>` : '<p class="muted">No inspections on record.</p>'}
+    </section>
+    <section class="card"><h2>Specs</h2><dl class="specs">
+      ${RIG_FIELDS.filter(([k]) => !['contractor', 'name', 'series', 'modifier'].includes(k)).map(([k, l]) => spec(k, l)).join('') || '<p class="muted">No specs recorded.</p>'}
+    </dl></section>
+  </main>`;
+  netPill();
+}
+
 async function renderLogin(err) {
   const last = await kvGet('user', '');
   app.innerHTML = `<main class="login">
@@ -296,9 +440,11 @@ async function route() {
     const ins = pastInspection(parts[1]); if (!ins) { go('#/records'); return; }
     document.body.classList.add('print-mode');
     const back = S.lastList || '#/records';
-    return renderReport(app, { ...S, ins }, { esc, photoURL, back, certOnly: parts[2] === 'cert' });
+    return renderReport(app, { ...S, ins }, { esc, photoURL, back, certOnly: parts[2] === 'cert', email: S.role === 'admin' ? `data-src="AppSheet" data-id="${esc(ins.id)}"` : '' });
   }
   if (S.ins && !(parts[0] === 'i' && parts[1] === S.ins.id)) { sync.endEdit(S.ins.id); S.readOnly = false; S.ins = null; }
+  if (parts[0] === 'rigs') return renderRigs();
+  if (parts[0] === 'rig' && parts[1]) return renderRig(decodeURIComponent(parts[1]));
   if (S.role === 'customer') { if (parts[0] === 'settings') return renderSettings(); if (parts[0] === 'debug') return renderDebug(); return renderCustomerHome(); }
   if (parts[0] === 'new') return renderNew();
   if (parts[0] === 'settings') return renderSettings();
@@ -312,7 +458,7 @@ async function route() {
       if (!S.ins) { location.hash = '#/'; return; }
       openForEdit(S.ins.id);
     }
-    if (parts[2] === 'report') { document.body.classList.add('print-mode'); return renderReport(app, S, { esc, photoURL, back: `#/i/${S.ins.id}/review`, openHref: `#/i/${S.ins.id}/review`, filename: reportName(S.ins) }); }
+    if (parts[2] === 'report') { document.body.classList.add('print-mode'); return renderReport(app, S, { esc, photoURL, back: `#/i/${S.ins.id}/review`, openHref: `#/i/${S.ins.id}/review`, email: `data-src="App" data-id="${esc(S.ins.id)}"` }); }
     S.tab = parts[2] || 'setup';
     return renderInspection();
   }
@@ -431,6 +577,11 @@ async function renderHome() {
 
     <p class="center"><label class="link sm">${icon('up')} Import a backup file<input type="file" accept=".json,application/json" data-act="import" hidden></label></p>
 
+    <a class="card records-link" href="#/rigs">
+      <div class="rl-icon">${icon('rig')}</div>
+      <div><b>Look up a rig</b><span class="muted sm">Specs, due dates and every inspection of one rig</span></div>
+      ${icon('next')}
+    </a>
     <a class="card records-link" href="#/records">
       <div class="rl-icon">${icon('list')}</div>
       <div><b>Inspection records</b><span class="muted sm">${S.past.filter((p) => p.status === 'Complete').length} completed in AppSheet${S.sheetAt ? ` · updated ${ago(S.sheetAt)}` : ''} · search and reprint</span></div>
@@ -442,9 +593,10 @@ async function renderHome() {
   const inp = $('#rigno');
   const hits = () => {
     const q = inp.value.trim().replace(/^rig\s*/i, '');
-    const m = q ? S.rigs.filter((r) => String(r.name).toLowerCase() === q.toLowerCase() || String(r.name).toLowerCase().startsWith(q.toLowerCase())).slice(0, 4) : [];
+    const k = rigKey(q);
+    const m = q ? S.rigs.filter((r) => rigKey(r.name) === k || rigKey(r.name).startsWith(k) || String(r.name).toLowerCase().startsWith(q.toLowerCase())).slice(0, 4) : [];
     $('#rigno-hits').innerHTML = !q ? '' : m.map((r) => `<button class="qs-hit" data-act="start-rig" data-rig="${esc(r.id)}"><b>Rig ${esc(r.name)}</b><span>${esc(r.contractor)} · ${esc(seriesLabel(rigSeries(r)))}</span>${icon('next')}</button>`).join('')
-      + (m.some((r) => String(r.name).toLowerCase() === q.toLowerCase()) ? '' : `<button class="qs-hit new" data-act="add-rig-no" data-v="${esc(q)}"><b>New rig ${esc(q)}</b><span>Add it — specs filled in for you</span>${icon('plus')}</button>`);
+      + (m.some((r) => rigKey(r.name) === k) ? '' : `<button class="qs-hit new" data-act="add-rig-no" data-v="${esc(q)}"><b>New rig ${esc(q)}</b><span>Add it — specs filled in for you</span>${icon('plus')}</button>`);
   };
   inp.addEventListener('input', hits);
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#rigno-hits .qs-hit')?.click(); } });
@@ -497,7 +649,7 @@ function renderNew() {
   const draw = () => {
     const q = S.search.toLowerCase();
     const rigs = S.rigs.filter((r) => (S.contractor === 'All' || r.contractor === S.contractor)
-      && (!q || [r.name, r.contractor, r.mastSerial, r.subSerial].join(' ').toLowerCase().includes(q)))
+      && (!q || [r.name, rigKey(r.name), r.contractor, r.mastSerial, r.subSerial].join(' ').toLowerCase().includes(rigKey(q)) || [r.name, r.contractor, r.mastSerial, r.subSerial].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => a.contractor.localeCompare(b.contractor) || (parseFloat(a.name) - parseFloat(b.name)) || a.name.localeCompare(b.name));
     $('#riglist').innerHTML = rigs.map((r) => {
       const h = S.history[r.id];
@@ -535,7 +687,7 @@ function chooseOpen(rig, open) {
   const w = document.createElement('div'); w.className = 'qf-wrap';
   w.innerHTML = `<div class="qf done" role="dialog"><div class="qf-saved">${icon('flag')}<b>Rig ${esc(rig.name)} has ${open.length === 1 ? 'an inspection' : `${open.length} inspections`} in progress</b></div>
     <div class="qf-again">
-      ${open.map((i) => `<button class="btn primary xl" data-c="resume" data-id="${i.id}">Resume · ${fmtDate(i.date)}${i.inspector ? ` · ${esc(i.inspector)}` : ''} · ${i.findings.length} findings · ${stats(i, S.checklist).pct}%${sync.lockedByOther(i.id) ? ` · ${esc(sync.metaFor(i.id).lockUser)} editing` : ''}</button>`).join('')}
+      ${open.map((i) => `<button class="btn primary xl" data-c="resume" data-id="${i.id}">Resume · ${fmtDate(i.date)}</button>`).join('')}
       ${open.length > 1 && !open.some((i) => sync.lockedByOther(i.id)) ? `<button class="btn ghost xl" data-c="merge">Merge these ${open.length} into one</button>` : ''}
       <button class="btn ghost xl" data-c="new">${icon('plus')} Start a new inspection</button>
       <button class="btn ghost" data-c="close">Cancel</button>
@@ -630,7 +782,7 @@ function renderAddRig() {
     rig.name = $('#nr-name').value.trim();
     const series = rig.seriesPicked || defaultSeries(rig);
     const { t, src } = rigTemplate(rig.contractor, series);
-    const dup = rig.name && S.rigs.find((r) => r.contractor === rig.contractor && String(r.name) === rig.name);
+    const dup = rig.name && S.rigs.find((r) => r.contractor === rig.contractor && rigKey(r.name) === rigKey(rig.name));
     $('#nr-guess').innerHTML = !rig.name ? '<p class="muted sm">Type the number and pick the contractor. Series, mast and substructure specs are filled in from rigs of the same series.</p>'
       : dup ? `<div class="banner">${icon('check')}<div><b>Rig ${esc(rig.name)} is already on file</b><span>${esc(seriesLabel(rigSeries(dup)))} · ${esc(dup.mastSerial || '')}</span></div></div>
         <button class="btn primary block" data-act="start-rig" data-rig="${esc(dup.id)}">Inspect Rig ${esc(rig.name)} ${icon('next')}</button>`
@@ -673,7 +825,7 @@ function renderInspection() {
     <button class="iconbtn" data-act="theme" aria-label="Toggle sunlight mode">${icon('sun')}</button>
     <a class="iconbtn" href="#/settings" aria-label="Settings" title="Settings">${icon('gear')}</a>
   </header>
-  <nav class="tabs">${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
+  <nav class="tabs"><a href="#/" class="tab-home" aria-label="Home">${icon('home')}<span>Home</span></a>${TABS.map(([k, l, ic]) => `<a href="#/i/${ins.id}/${k}" data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${tabBadge(k, st)}</a>`).join('')}</nav>
   ${lockBanner()}
   <main class="wrap ins-main ${S.tab === 'mast' || S.tab === 'sub' ? 'has-dock' : ''} ${S.readOnly ? 'ro' : ''}" id="tabbody">${body(st)}</main>
   ${S.readOnly ? '' : S.tab === 'mast' || S.tab === 'sub' ? '<div id="dock"></div>' : S.tab !== 'review' && !(S.tab === 'findings' && ins.carried.some((f) => !f.verify)) ? `<button class="fab big" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>` : ''}`;
@@ -698,7 +850,7 @@ function rerenderChrome() {
   const ring = $('.ring'); if (ring) { $('.ring-fg', ring).style.strokeDashoffset = c * (1 - st.pct / 100); $('span', ring).textContent = `${st.pct}%`; }
   const todoBtn = $('[data-act="filter"][data-v="todo"]');
   if (todoBtn && (S.tab === 'mast' || S.tab === 'sub')) todoBtn.textContent = `To do · ${dockOrder(S.tab).filter((k) => !S.ins.ratings[k]).length}`;
-  $$('.tabs a').forEach((a, i) => { const em = $('em', a); const html = tabBadge(TABS[i][0], st); if (em) em.outerHTML = html || ''; else if (html) a.insertAdjacentHTML('beforeend', html); });
+  $$('.tabs a[data-tab]').forEach((a, i) => { const em = $('em', a); const html = tabBadge(TABS[i][0], st); if (em) em.outerHTML = html || ''; else if (html) a.insertAdjacentHTML('beforeend', html); });
   return st;
 }
 
@@ -1202,6 +1354,8 @@ document.addEventListener('click', async (e) => {
       ins.sectionsOff = defaultSectionsOff(ins.rig); const n = reapplyDefaults(ins, S.checklist);
       save(); renderInspection(); toast(`${seriesLabel(rigSeries(ins.rig))} defaults applied · ${n} items N/A`); break;
     }
+    case 'email-doc': await emailDialog(d.src, d.id); break;
+    case 'rig-start': startRig(d.rig); break;
     case 'as-save': await saveSettings(); break;
     case 'as-test': await saveSettings(true); break;
     case 'env-switch': await switchEnv(d.v); break;
@@ -1406,9 +1560,10 @@ function drawDock() {
   const order = dockOrder(part);
   let key = S.dockKey && order.includes(S.dockKey) ? S.dockKey : order.find((k) => !ins.ratings[k]);
   $$('.item.cur').forEach((x) => x.classList.remove('cur'));
+  const fab = `<button class="dk-fab" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>`;
   if (!key) {
-    el.innerHTML = `<div class="dock all-done"><div class="dk-done">${icon('check')}<b>All ${part === 'mast' ? 'mast' : 'substructure'} items rated</b></div>
-      <div class="dk-rates"><button class="dk-f" data-act="new-finding">${icon('plus')}<span>Finding</span></button>
+    el.innerHTML = `${fab}<div class="dock all-done"><div class="dk-done">${icon('check')}<b>All ${part === 'mast' ? 'mast' : 'substructure'} items rated</b></div>
+      <div class="dk-rates">
       <a class="btn primary grow" href="#/i/${ins.id}/${part === 'mast' ? 'sub' : 'review'}">${part === 'mast' ? 'Substructure' : 'Review'} ${icon('next')}</a></div></div>`;
     return;
   }
@@ -1419,7 +1574,7 @@ function drawDock() {
   const secLeft = sec.groups.flatMap((g) => g.items).filter((x) => x.kind === 'rate' && !ins.ratings[`${part}:${x.key}`]).length;
   const grp = sec.groups.find((g) => g.items.includes(it))?.title;
   const r = (k, cls = '') => `<button class="dk-r ${RATING_INFO[k].tone} ${v === k ? 'on' : ''} ${cls}" data-act="dock-rate" data-v="${k}">${RATING_INFO[k].label}</button>`;
-  el.innerHTML = `<div class="dock">
+  el.innerHTML = `${fab}<div class="dock">
     <div class="dk-item">
       <div class="dk-meta"><span>${esc(sec.no)} · ${esc(sec.title)}${grp ? ` · ${esc(grp)}` : ''}</span><span>${left} left</span></div>
       <div class="dk-label"><span class="code">${esc(it.code)}</span><b>${esc(it.label)}</b>${hint ? `<span class="tag hint t-${RATING_INFO[hint].tone}">last: ${hint}</span>` : ''}${v ? `<span class="chip t-${RATING_INFO[v].tone}">${v}</span>` : ''}</div>
@@ -1429,13 +1584,12 @@ function drawDock() {
       <button class="iconbtn" data-act="dock-photo" aria-label="Photo">${icon('cam')}${(ins.photos[key] || []).length ? `<em>${ins.photos[key].length}</em>` : ''}</button>
       ${ACTION.has(v) ? `<button class="btn ghost sm" data-act="dock-finding">${icon('flag')} Finding</button>` : ''}</div>` : ''}
     <div class="dk-rates">
-      <button class="dk-f" data-act="new-finding" aria-label="Add finding">${icon('plus')}<span>Finding</span></button>
       ${r('NA')}${r('U')}${r('M')}
       <button class="dk-r x ${v && v.startsWith('X') ? 'on' : ''}" data-act="dock-x">${v && v.startsWith('X') ? v : 'X'}</button>
       ${r('OK', `ok-big ${issue ? 'dim' : ''}`)}
     </div>
     ${issue ? `<button class="dk-next" data-act="dock-skip">Next item ${icon('next')}</button>` : ''}
-    <div class="dk-sub"><button data-act="dock-prev">${icon('back')} Back</button>${secLeft > 1 && !issue ? `<button data-act="dock-rest">Section all OK (${secLeft})</button>` : ''}${issue ? '' : `<button data-act="dock-skip">Skip ${icon('next')}</button>`}<button data-act="dock-hide" aria-label="Hide">${icon('chev')}</button></div>
+    <div class="dk-sub"><button data-act="dock-prev">${icon('back')} Back</button>${secLeft > 1 && !issue ? `<button data-act="dock-rest">All OK (${secLeft})</button>` : ''}${issue ? '' : `<button data-act="dock-skip">Skip ${icon('next')}</button>`}<button data-act="dock-hide" aria-label="Hide">${icon('chev')}</button></div>
   </div>`;
   reveal(part, key);
 }
@@ -1600,7 +1754,7 @@ async function renderSettings() {
   const emailOn = await kvGet('emailOnCheck', true);
   const upd = await kvGet('updateCheck', null);
   app.innerHTML = `${topbar()}<main class="wrap settings">
-    <a class="back" href="#/" data-act="back">${icon('back')} Back</a>
+    <a class="back" href="#/">${icon('back')} Home</a>
     <h1 class="page-title">Settings</h1>
 
     <section class="card">
@@ -1881,7 +2035,7 @@ async function renderDebug() {
       <td>${lock}</td><td>${as}</td><td class="sm">${m.updatedBy ? esc(m.updatedBy) : ''}${m.updated ? `<br><span class="muted">${ago(m.updated)}</span>` : ''}</td></tr>`;
   };
   app.innerHTML = `${topbar()}<main class="wrap debug">
-    <a class="back" href="#/settings">${icon('back')} Settings</a>
+    <a class="back" href="#/" data-act="back">${icon('back')} Back</a>
     <h1 class="page-title">Sync &amp; debug</h1>
     <section class="card">
       <div class="card-head"><h2>Status</h2><a class="net net-pill" href="#/debug"></a></div>
@@ -2103,7 +2257,7 @@ function recordRow(ins, source) {
   const open = ins.findings.filter((f) => f.status !== 'Repaired').length;
   const status = source === 'App' ? (ins.review ? 'Complete' : ins.status === 'complete' ? 'Ready for check' : 'In Progress') : ins.status;
   return {
-    id: ins.id, source, date: ins.date, rig: ins.rig.name, contractor: ins.rig.contractor, type: ins.type || '—',
+    id: ins.id, source, date: ins.date, rig: ins.rig.name, rigId: ins.rigId || ins.rig.id, contractor: ins.rig.contractor, type: ins.type || '—',
     inspector: ins.inspector || '', status, findings: ins.findings.length, open,
     actions: st.counts.X1 + st.counts.X2 + st.counts.X3 + st.counts.X4, x1: st.counts.X1, rated: st.done,
     result: st.done ? res : null, mastSerial: ins.rig.mastSerial || '', subSerial: ins.rig.subSerial || '',
@@ -2177,7 +2331,7 @@ function drawRecords() {
       <td class="docs">${r.status !== 'Complete' ? '<span class="tagp">Inspection in progress</span>' : `<a class="dbtn" href="${r.href}">${icon('doc')}<span class="hide-xs">Report</span></a>${r.result && r.result.cert ? `<a class="dbtn" href="${r.href}/cert">${icon('award')}<span class="hide-xs">Certificate</span></a>` : ''}`}</td></tr>`
     : `<tr data-href="${r.href}" tabindex="0">
       <td class="nowrap">${fmtDate(r.date)}</td>
-      <td><b>Rig ${esc(r.rig)}</b></td>
+      <td><a class="riglink" href="#/rig/${esc(r.rigId)}"><b>Rig ${esc(r.rig)}</b></a></td>
       <td>${esc(r.contractor)}</td>
       <td class="nowrap">${esc(r.type)}${r.status !== 'Complete' ? ` <span class="chip draft">${esc(r.status)}</span>` : ''}</td>
       <td class="hide-sm">${esc(r.inspector || '—')}</td>
@@ -2185,7 +2339,7 @@ function drawRecords() {
       <td class="num hide-sm">${r.actions || '–'}</td>
       <td>${resChip(r)}</td>
       <td class="hide-sm"><span class="src ${r.source === 'App' ? 'app' : ''}">${r.source}</span></td>
-      <td class="go">${icon('doc')}</td></tr>`)).join('')
+      <td class="go">${r.status === 'Complete' ? `<button class="iconbtn sm" data-act="email-doc" data-src="${r.source}" data-id="${esc(r.id)}" aria-label="Email documents" title="Email documents">${icon('mail')}</button>` : ''}${icon('doc')}</td></tr>`)).join('')
     || '<tr><td colspan="10" class="empty-row">No inspections match these filters.</td></tr>';
 }
 

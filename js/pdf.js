@@ -9,8 +9,8 @@ function waitImages(root, ms) {
   return Promise.race([Promise.all(imgs.map((i) => new Promise((r) => { i.onload = r; i.onerror = r; }))), new Promise((r) => setTimeout(r, ms))]);
 }
 
-/** Returns the PDF as base64. */
-export async function reportPdf(ins, { S, esc, photoURL }) {
+/** Returns the PDF as base64. part: 'report' (report pages only), 'cert' (certificate only) or 'both'. */
+export async function reportPdf(ins, { S, esc, photoURL }, part = 'both') {
   await loadScript('vendor/html2canvas.min.js');
   await loadScript('vendor/jspdf.umd.min.js');
   const host = document.createElement('div');
@@ -18,7 +18,8 @@ export async function reportPdf(ins, { S, esc, photoURL }) {
   host.style.cssText = 'position:fixed;left:-30000px;top:0;width:1300px;pointer-events:none;';
   document.body.appendChild(host);
   try {
-    await renderReport(host, { ...S, ins }, { esc, photoURL, back: '#/', forPdf: true });
+    await renderReport(host, { ...S, ins }, { esc, photoURL, back: '#/', forPdf: true, certOnly: part === 'cert' });
+    if (part === 'report') host.querySelectorAll('.rp-cert').forEach((el) => el.remove());
     const rp = host.querySelector('.rp'); if (rp) rp.style.zoom = '';
     await waitImages(host, 15000);
     await (document.fonts?.ready || Promise.resolve());

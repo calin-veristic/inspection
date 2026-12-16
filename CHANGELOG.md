@@ -1,5 +1,16 @@
 # Changelog
 
+## v12.1.0 — 2026-12-15
+
+- **Look up a rig** (Home → Look up a rig, or tap a rig name in Records): specs, next Cat III / Cat IV due, last inspections, and every inspection of that rig with its documents. Start an inspection from there.
+- **Home button** at the left of the inspection tabs.
+- **Resume popup** just says "Resume · date".
+- **No more back-button loop** between Sync & debug and Settings (Settings → Home always goes home).
+- **+ Finding** on the Mast / Substructure checklist is now its own big button beside the rating box.
+- **Report and certificate are separate documents.** The documents screen has Both / Report / Certificate; each prints or saves with its own name. The report email on check now attaches two PDFs.
+- **Email documents from Records** (✉ on each completed row, on the rig page and on the documents screen): pick recipients, subject, message, and report and/or certificate.
+- **Fix: rig names and IDs with leading zeros** (e.g. rig 00101). Google Sheets turned them into numbers (101) when writing to AppSheet, so the rig couldn't be found by name. They're now stored as text, rewriting a row no longer strips zeros from other cells, and the app matches "00101" and "101" as the same rig. Server version 12.1 — update the script.
+
 ## v12.0.0 — 2026-12-15
 
 **New sync system (rebuilt)**

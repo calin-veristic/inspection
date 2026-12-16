@@ -25,7 +25,7 @@
  * Deploy → Manage deployments → Edit → Version: New version → Deploy. The URL and key stay the same.
  */
 
-const SERVER_VERSION = '12.0';
+const SERVER_VERSION = '12.1';
 const LIVE_SHEET_ID = '1RdRmMiPTGofSPJvb6s0P_3d5ym4bynmZ6f27M6Rc8n0'; // "API RP 4G 02" — never written in TEST mode
 const TABLES = ['Inspections', 'Mast Inspection', 'Substructure Inspection', 'Findings', 'Rigs'];
 const PHOTO_DIRS = ['Findings_Images', 'Mast Inspection_Images', 'Substructure Inspection_Images'];
@@ -79,6 +79,7 @@ function doPost(e) {
       case 'idsExist': return json_(idsExist_(ss, b.ids || []));
       case 'place': return json_(place_(b.url, b.lat, b.lng));
       case 'log': return json_(readLog_(c, Number(b.n) || 60));
+      case 'email': return json_(sendEmail_(c, b));
       default: return json_({ ok: false, error: 'Unknown action: ' + b.action });
     }
   } catch (err) {
@@ -414,8 +415,13 @@ function headerMap_(sh) {
   return { hdr, map, width: lastCol };
 }
 
+// Columns Sheets must keep as text: an all-digit rig name or ID ("00101", "48583726") would otherwise become a number
+// and lose its leading zeros. A leading apostrophe stores it as text (the apostrophe itself isn't shown or read back).
+const TEXT_COLS = { 'ID': 1, 'Rig ID No': 1, 'Inspection ID': 1, 'Rig Name': 1, 'Mast Serial Number': 1, 'Substructure Serial Number': 1 };
+
 function toCell_(header, v) {
   if (v === null || v === undefined) return '';
+  if (TEXT_COLS[header] && /^[\d.eE+-]+$/.test(String(v).trim())) return "'" + String(v).trim();
   if (typeof v === 'string' && /Date$/.test(header) && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
     const p = v.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]);
   }
@@ -433,7 +439,9 @@ function upsert_(sh, obj, opts) {
   const at = ids.indexOf(String(obj.ID));
   if (at >= 0 && opts.insertOnly) return { action: 'kept', row: at + 2 };
   const rowNo = at >= 0 ? at + 2 : last + 1;
-  const row = at >= 0 ? sh.getRange(rowNo, 1, 1, h.width).getValues()[0] : new Array(h.width).fill('');
+  // Cells we don't change are written back as they were; text that looks like a number stays text.
+  const keepText = (v) => (typeof v === 'string' && v.trim() !== '' && /^[\d.eE+-]+$/.test(v.trim()) ? "'" + v : v);
+  const row = at >= 0 ? sh.getRange(rowNo, 1, 1, h.width).getValues()[0].map(keepText) : new Array(h.width).fill('');
   const unknown = [];
   Object.keys(obj).forEach((k) => { if (k in h.map) row[h.map[k]] = toCell_(k, obj[k]); else unknown.push(k); });
   sh.getRange(rowNo, 1, 1, h.width).setValues([row]);
@@ -532,12 +540,8 @@ function emailReport_(c, id, e) {
     const to = (e.to || []).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x))).filter((x, i, a) => a.indexOf(x) === i);
     if (!to.length) { setResult({ emailKey: e.key, emailError: 'No email addresses in the profiles' }); return { ok: false, error: 'No email addresses' }; }
     const opts = { name: 'Veristic Manufacturing', htmlBody: e.body || '' };
-    if (e.pdf) {
-      const blob = Utilities.newBlob(Utilities.base64Decode(e.pdf), 'application/pdf', e.filename || (id + '.pdf'));
-      const rf = dataFolder_(c, 'RigCheck_Reports'); const old = rf.getFilesByName(blob.getName()); while (old.hasNext()) old.next().setTrashed(true);
-      rf.createFile(blob);
-      opts.attachments = [blob];
-    }
+    const files = (e.files || []).concat(e.pdf ? [{ name: e.filename || (id + '.pdf'), data: e.pdf }] : []);
+    if (files.length) opts.attachments = pdfBlobs_(c, files);
     MailApp.sendEmail(to.join(','), e.subject || 'Inspection report', '', opts);
     setResult({ emailKey: e.key, emailedAt: Date.now(), emailError: '' });
     log_(c, 'email', id, '', '', to.join(', '));
@@ -547,6 +551,30 @@ function emailReport_(c, id, e) {
     setResult({ emailKey: e.key, emailError: msg });
     return { ok: false, error: msg };
   }
+}
+
+/** PDFs ([{ name, data (base64) }]) → blobs, also kept in RigCheck_Reports. */
+function pdfBlobs_(c, files) {
+  const rf = dataFolder_(c, 'RigCheck_Reports');
+  return files.map((f) => {
+    const name = String(f.name || 'report.pdf').replace(/[\\/:*?"<>|]/g, ' ');
+    const blob = Utilities.newBlob(Utilities.base64Decode(f.data), 'application/pdf', name);
+    const old = rf.getFilesByName(name); while (old.hasNext()) old.next().setTrashed(true);
+    rf.createFile(blob);
+    return blob;
+  });
+}
+
+/** Email documents from Records: b = { to, subject, message, files: [{ name, data }], user, id }. */
+function sendEmail_(c, b) {
+  const to = String(b.to || '').split(/[,;\s]+/).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (!to.length) throw new Error('Enter at least one valid email address');
+  if (!(b.files || []).length) throw new Error('Nothing to attach');
+  const esc = (x) => String(x || '').replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  const html = '<p>' + esc(b.message).replace(/\n/g, '<br>') + '</p><p style="color:#888">Sent by ' + esc(b.user || 'RigCheck') + ' · Veristic Manufacturing</p>';
+  MailApp.sendEmail(to.join(','), String(b.subject || 'Inspection documents'), String(b.message || ''), { name: 'Veristic Manufacturing', htmlBody: html, attachments: pdfBlobs_(c, b.files) });
+  log_(c, 'email (records)', b.id || '', b.device || '', b.user || '', to.join(', ') + ' · ' + b.files.map((f) => f.name).join(', '));
+  return { ok: true, to: to };
 }
 
 // ======================================================================================================
